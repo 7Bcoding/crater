@@ -18,6 +18,7 @@ import (
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
 	"github.com/raids-lab/crater/internal/bizerr"
+	"github.com/raids-lab/crater/internal/reclaim"
 	"github.com/raids-lab/crater/internal/resputil"
 	"github.com/raids-lab/crater/internal/util"
 	"github.com/raids-lab/crater/pkg/config"
@@ -67,13 +68,19 @@ func CheckJWTToken(c *gin.Context) (util.JWTMessage, error) {
 	authHeader := c.Request.Header.Get("Authorization")
 	t := strings.Split(authHeader, " ")
 	if len(t) < 2 || t[0] != "Bearer" {
-		return tmp, fmt.Errorf("invalid token")
+		return tmp, bizerr.Auth.TokenInvalid.New("Invalid session. Sign in again.")
 	}
 	authToken := t[1]
 	token, err := util.GetTokenMgr().CheckToken(authToken)
 	if err != nil {
+		return tmp, util.TokenValidationError(err)
+	}
+	user, err := util.LoadPlatformUser(c.Request.Context(), query.Q, token.UserID)
+	if err != nil {
 		return tmp, err
 	}
+	token.RolePlatform = user.Role
+	token.Username = user.Name
 	return token, nil
 }
 
@@ -178,7 +185,7 @@ func WebDav(c *gin.Context) {
 	checkfs()
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	param := strings.TrimPrefix(c.Request.URL.Path, "/api/ss")
@@ -196,6 +203,13 @@ func WebDav(c *gin.Context) {
 	if permission == model.ReadOnly && containsString(rwMethods, c.Request.Method) {
 		resputil.HTTPError(c, http.StatusUnauthorized, "You have no permission to do this", resputil.NotSpecified)
 		return
+	}
+	if c.Request.Method != "PROPFIND" {
+		release := reserveStorageUse(c, realPath)
+		if release == nil {
+			return
+		}
+		defer release()
 	}
 	http.StripPrefix("/api/ss", fs)
 	c.Request.URL.Path = "/api/ss/" + realPath
@@ -237,7 +251,7 @@ func AlloweOption(c *gin.Context) {
 func Download(c *gin.Context) {
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	path := strings.TrimPrefix(c.Request.URL.Path, "/api/ss/download/")
@@ -251,6 +265,12 @@ func Download(c *gin.Context) {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
 	}
+	use, err := reclaim.BeginUse(c.Request.Context(), reclaim.Reference{ReadOnly: true}, realPath)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	defer use.Release()
 	f, err := fs.FileSystem.OpenFile(c.Request.Context(), realPath, os.O_RDWR, 0)
 	if err != nil {
 		fmt.Println("err:", err)
@@ -344,8 +364,7 @@ func GetRWFiles(c *gin.Context, token util.JWTMessage) []Files {
 }
 
 func GetFilesByPaths(paths []string, c *gin.Context) []Files {
-	var data []Files
-	data = nil
+	data := make([]Files, 0, len(paths))
 	for _, p := range paths {
 		fi, err := fs.FileSystem.Stat(c.Request.Context(), p)
 		if err == nil {
@@ -366,7 +385,7 @@ func GetFiles(c *gin.Context) {
 	var data []Files
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	param := strings.TrimPrefix(c.Request.URL.Path, "/api/ss/files")
@@ -399,7 +418,7 @@ func GetFilesWithRWAcc(c *gin.Context) {
 	var data []Files
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	param := strings.TrimPrefix(c.Request.URL.Path, "/api/ss/rwfiles")
@@ -441,7 +460,7 @@ func GetAllFiles(c *gin.Context) {
 	var data []Files
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	if jwttoken.RolePlatform != model.RoleAdmin {
@@ -512,7 +531,7 @@ func GetDatasetFiles(c *gin.Context) {
 	var data []Files
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	var datasetReq DatasetRequest
@@ -537,6 +556,12 @@ func GetDatasetFiles(c *gin.Context) {
 		return
 	}
 
+	use, err := reclaim.BeginUse(c.Request.Context(), reclaim.Reference{ReadOnly: true}, realPath)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	defer use.Release()
 	// Stat the target first so we can distinguish "not found in storage" from
 	// "is a directory" / "is a single file", and return an accurate error.
 	fi, err := fs.FileSystem.Stat(c.Request.Context(), realPath)
@@ -584,7 +609,7 @@ func handleDirsList(fs webdav.FileSystem, path string) ([]Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	var files []Files
+	files := make([]Files, 0)
 	defer f.Close()
 	if fi, _ := f.Stat(); fi != nil && !fi.IsDir() {
 		klog.Info("cann't read a empty file")
@@ -676,7 +701,7 @@ func checkSpace() {
 func DeleteFile(c *gin.Context) {
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	param := strings.TrimPrefix(c.Request.URL.Path, "/api/ss/delete/")
@@ -690,6 +715,11 @@ func DeleteFile(c *gin.Context) {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
 	}
+	release := reserveStorageUse(c, realPath)
+	if release == nil {
+		return
+	}
+	defer release()
 	err = fs.FileSystem.RemoveAll(c, realPath)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
@@ -766,7 +796,7 @@ type AccountSpaceResp struct {
 func GetUserSpace(c *gin.Context) {
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	if jwttoken.RolePlatform != model.RoleAdmin {
@@ -792,7 +822,7 @@ func GetUserSpace(c *gin.Context) {
 func GetAccountSpace(c *gin.Context) {
 	jwttoken, err := CheckJWTToken(c)
 	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+		resputil.HandleError(c, err)
 		return
 	}
 	a := query.Account
@@ -874,6 +904,7 @@ func RegisterFile(webdavGroup *gin.RouterGroup) {
 	webdavGroup.GET("/admin/files", GetAllFiles)
 	webdavGroup.GET("/admin/files/*path", GetAllFiles)
 	webdavGroup.GET("/download/*path", Download)
+	webdavGroup.POST("/upload/*path", UploadFile)
 	webdavGroup.DELETE("/delete/*path", DeleteFile)
 	webdavGroup.GET("/userspace", GetUserSpace)
 	webdavGroup.GET("/queuespace", GetAccountSpace)

@@ -16,12 +16,8 @@ name: Publish Helm Chart
 
 on:
   push:
-    branches: [main]
-    paths:
-      - "charts/**"
-  release:
-    types: [published]
-  workflow_dispatch: # Allow manual trigger
+    tags:
+      - "v*.*.*"
 
 env:
   REGISTRY: ghcr.io
@@ -39,10 +35,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate release tag
+        id: release-version
+        run: bash hack/set-build-version.sh
+
+      - name: Validate Chart release version
+        env:
+          RELEASE_VERSION: ${{ steps.release-version.outputs.app_version }}
+        run: bash charts/hack/check-chart-version.sh --release-version "$RELEASE_VERSION"
+
       - name: Install Helm
         uses: azure/setup-helm@v4
         with:
           version: "v3.14.0"
+
+      - name: Check Helm Chart
+        run: make -C charts pre-commit-check
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -52,6 +60,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package and Push Helm Chart
+        env:
+          RELEASE_VERSION: ${{ steps.release-version.outputs.app_version }}
         run: |
           # Navigate to charts directory
           cd charts
@@ -59,14 +69,10 @@ jobs:
           # Package the chart
           helm package crater/
 
-          # Get the chart version from Chart.yaml
-          CHART_VERSION=$(helm show chart crater/ | grep '^version:' | awk '{print $2}')
-          echo "Chart version: $CHART_VERSION"
-
           # Push to GHCR OCI registry
-          helm push crater-${CHART_VERSION}.tgz oci://${{ env.REGISTRY }}/${{ env.REPOSITORY }}
+          helm push "crater-${RELEASE_VERSION}.tgz" "oci://${REGISTRY}/${REPOSITORY}"
 
-          echo "Successfully published Helm chart crater:${CHART_VERSION} to ${{ env.REGISTRY }}/${{ env.REPOSITORY }}"
+          echo "Successfully published Helm chart crater:${RELEASE_VERSION} to ${REGISTRY}/${REPOSITORY}"
 
   cleanup-old-versions:
     runs-on: ubuntu-latest

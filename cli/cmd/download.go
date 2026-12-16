@@ -16,7 +16,6 @@ import (
 	"github.com/raids-lab/crater/cli/internal/completion"
 	"github.com/raids-lab/crater/cli/internal/i18n"
 	"github.com/raids-lab/crater/cli/internal/output"
-	"github.com/raids-lab/crater/cli/internal/session"
 	"github.com/raids-lab/crater/cli/pkg/errorcodes"
 	"github.com/spf13/cobra"
 )
@@ -345,31 +344,11 @@ func resolveDownloadToken(cmd *cobra.Command, current string) (string, error) {
 }
 
 func activeModelDownloadClient() (api.ModelDownloadClient, error) {
-	st, err := session.LoadState()
+	client, err := activeAPIClient()
 	if err != nil {
-		return nil, &clierror.Error{
-			Category: errorcodes.CategorySystem,
-			Code:     errorcodes.ErrConfigWriteFailed,
-			Message:  i18n.T("err_config_write", err.Error()),
-		}
+		return nil, err
 	}
-	active := st.ActiveContext
-	if active.PlatformURL == "" {
-		return nil, &clierror.Error{
-			Category: errorcodes.CategoryUsage,
-			Code:     errorcodes.ErrNotFound,
-			Message:  i18n.T("err_no_active"),
-		}
-	}
-	token, err := session.LoadToken(active)
-	if err != nil {
-		return nil, &clierror.Error{
-			Category: errorcodes.CategorySystem,
-			Code:     errorcodes.ErrSecureStorageError,
-			Message:  i18n.T("err_token_load_failed", err.Error()),
-		}
-	}
-	return api.NewModelDownloadClient(active.PlatformURL, token), nil
+	return client, nil
 }
 
 func runDownloadCreate(cmd *cobra.Command, _ []string) error {
@@ -421,6 +400,9 @@ func submitDownload(cmd *cobra.Command, in downloadCreateInput) error {
 		return err
 	}
 
+	if !outputJSON {
+		fmt.Println(i18n.T("download_shared_resource_notice"))
+	}
 	download, msg, err := client.CreateDownload(api.CreateModelDownloadReq{
 		Name:     in.name,
 		Revision: in.revision,
@@ -433,26 +415,19 @@ func submitDownload(cmd *cobra.Command, in downloadCreateInput) error {
 	}
 
 	wait, _ := cmd.Flags().GetBool("wait")
+	result := downloadCreateResult{
+		source: normalizeDownloadSource(in.source), revision: in.revision, message: msg,
+	}
 	if outputJSON && wait {
-		return waitForDownload(cmd, client, download.ID)
+		return waitForDownload(cmd, client, download.ID, result)
 	}
-	if outputJSON {
-		env := output.SuccessEnvelope(map[string]interface{}{
-			"download": download,
-		})
-		if msg != "" {
-			env["message"] = msg
-		}
-		return output.WriteSuccessJSON(os.Stdout, env)
+	if err := result.write(download); err != nil {
+		return err
 	}
-
-	if msg != "" {
-		fmt.Printf("%s\n", msg)
-	}
-	printDownload(download)
 
 	if wait {
-		return waitForDownload(cmd, client, download.ID)
+		result.message = ""
+		return waitForDownload(cmd, client, download.ID, result)
 	}
 	return nil
 }
@@ -462,11 +437,12 @@ func runDownloadLs(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	options.SkipSummary = !outputJSON
 	client, err := activeModelDownloadClient()
 	if err != nil {
 		return err
 	}
-	page, err := fetchDownloadList(client, options)
+	page, err := fetchDownloadList(options, client.ListDownloadPage)
 	if err != nil {
 		return cliErrFromAPI(err)
 	}
@@ -520,49 +496,15 @@ func readDownloadListOptions(cmd *cobra.Command) (api.ModelDownloadListOptions, 
 	}, nil
 }
 
-type modelDownloadLister interface {
-	ListDownloadPage(api.ModelDownloadListOptions) (api.ModelDownloadPage, error)
-}
-
 func fetchDownloadList(
-	client modelDownloadLister,
 	options api.ModelDownloadListOptions,
+	fetchPage func(api.ModelDownloadListOptions) (api.ModelDownloadPage, error),
 ) (api.ModelDownloadPage, error) {
 	if !options.AllPages {
-		return client.ListDownloadPage(options)
+		return fetchPage(options)
 	}
 
-	var summary map[string]int64
-	items, err := api.FetchAllPages(
-		options.ListOptions,
-		func(listOptions api.ListOptions) (api.Page[api.ModelDownloadResp], error) {
-			nextOptions := options
-			nextOptions.ListOptions = listOptions
-			page, err := client.ListDownloadPage(nextOptions)
-			if err != nil {
-				return api.Page[api.ModelDownloadResp]{}, err
-			}
-			if summary == nil {
-				summary = page.Summary
-			}
-			return page.Page, nil
-		},
-	)
-	if err != nil {
-		return api.ModelDownloadPage{}, err
-	}
-	if summary == nil {
-		summary = map[string]int64{}
-	}
-	return api.ModelDownloadPage{
-		Page: api.Page[api.ModelDownloadResp]{
-			Items:    items,
-			Total:    int64(len(items)),
-			Page:     1,
-			PageSize: options.Normalize().PageSize,
-		},
-		Summary: summary,
-	}, nil
+	return api.FetchAllDownloadPages(options, fetchPage)
 }
 
 func runDownloadGet(cmd *cobra.Command, args []string) error {
@@ -791,7 +733,7 @@ func printDownloadTable(downloads []api.ModelDownloadResp) {
 	}
 }
 
-func waitForDownload(cmd *cobra.Command, client api.ModelDownloadClient, id uint) error {
+func waitForDownload(cmd *cobra.Command, client api.ModelDownloadClient, id uint, result downloadCreateResult) error {
 	interval, _ := cmd.Flags().GetDuration("poll-interval")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	if interval <= 0 {
@@ -807,14 +749,10 @@ func waitForDownload(cmd *cobra.Command, client api.ModelDownloadClient, id uint
 			return cliErrFromAPI(err)
 		}
 		if d.Status == downloadStatusReady || d.Status == downloadStatusFailed || d.Status == downloadStatusPaused {
-			if outputJSON {
-				return output.WriteSuccessJSON(os.Stdout, output.SuccessEnvelope(map[string]interface{}{
-					"download": d,
-				}))
+			if !outputJSON {
+				fmt.Printf("%s\n", i18n.T("download_wait_done", d.Status))
 			}
-			fmt.Printf("%s\n", i18n.T("download_wait_done", d.Status))
-			printDownload(d)
-			return nil
+			return result.write(d)
 		}
 		if !outputJSON {
 			fmt.Printf("%s\n", i18n.T("download_wait_status", d.Status))
@@ -915,8 +853,8 @@ func addDownloadCreateFlags(cmd *cobra.Command, includeCategory bool) {
 	if includeCategory {
 		cmd.Flags().String("name", "", "Resource name in owner/name format")
 	}
-	cmd.Flags().String("source", downloadSourceDefault, "Download source (modelscope | ms | huggingface | hf)")
-	cmd.Flags().String("revision", "", "Optional branch, tag, or revision")
+	cmd.Flags().String("source", downloadSourceDefault, i18n.T("flag_source"))
+	cmd.Flags().String("revision", "", i18n.T("flag_revision"))
 	cmd.Flags().String("token", "", "Optional access token for gated or private repositories")
 	cmd.Flags().String("token-env", "", "Read the optional repository access token from an environment variable")
 	cmd.Flags().Bool("token-stdin", false, "Read the optional repository access token from stdin")

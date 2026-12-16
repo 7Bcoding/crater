@@ -4,21 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	batch "volcano.sh/apis/pkg/apis/batch/v1alpha1"
+	scheduling "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
 
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
@@ -32,10 +32,11 @@ import (
 	"github.com/raids-lab/crater/pkg/config"
 	"github.com/raids-lab/crater/pkg/constants"
 	"github.com/raids-lab/crater/pkg/crclient"
+	"github.com/raids-lab/crater/pkg/extender"
 	"github.com/raids-lab/crater/pkg/imageregistry"
+	"github.com/raids-lab/crater/pkg/jobevents"
 	"github.com/raids-lab/crater/pkg/monitor"
 	"github.com/raids-lab/crater/pkg/packer"
-	"github.com/raids-lab/crater/pkg/prequeuewatcher"
 	"github.com/raids-lab/crater/pkg/utils"
 )
 
@@ -45,34 +46,34 @@ func init() {
 }
 
 type VolcanojobMgr struct {
-	name            string
-	client          client.Client
-	config          *rest.Config
-	kubeClient      kubernetes.Interface
-	imagePacker     packer.ImagePackerInterface
-	imageRegistry   imageregistry.ImageRegistryInterface
-	serviceManager  crclient.ServiceManagerInterface
-	configService   *service.ConfigService
-	queueQuotaSvc   *service.PrequeueService
-	prequeueWatcher *prequeuewatcher.PrequeueWatcher
-	billingService  *service.BillingService
-	userBanService  *service.UserBanService
+	name           string
+	client         client.Client
+	config         *rest.Config
+	kubeClient     kubernetes.Interface
+	imagePacker    packer.ImagePackerInterface
+	imageRegistry  imageregistry.ImageRegistryInterface
+	serviceManager crclient.ServiceManagerInterface
+	configService  *service.ConfigService
+	queueQuotaSvc  *service.QueueQuotaService
+	queueWarnings  *extender.QueueWarnings
+	billingService *service.BillingService
+	userBanService *service.UserBanService
 }
 
 func NewVolcanojobMgr(conf *handler.RegisterConfig) handler.Manager {
 	return &VolcanojobMgr{
-		name:            "vcjobs",
-		client:          conf.Client,
-		config:          conf.KubeConfig,
-		kubeClient:      conf.KubeClient,
-		imagePacker:     conf.ImagePacker,
-		imageRegistry:   conf.ImageRegistry,
-		serviceManager:  conf.ServiceManager,
-		configService:   conf.ConfigService,
-		queueQuotaSvc:   conf.PrequeueService,
-		prequeueWatcher: conf.PrequeueWatcher,
-		billingService:  conf.BillingService,
-		userBanService:  conf.UserBanService,
+		name:           "vcjobs",
+		client:         conf.Client,
+		config:         conf.KubeConfig,
+		kubeClient:     conf.KubeClient,
+		imagePacker:    conf.ImagePacker,
+		imageRegistry:  conf.ImageRegistry,
+		serviceManager: conf.ServiceManager,
+		configService:  conf.ConfigService,
+		queueQuotaSvc:  conf.QueueQuotaService,
+		queueWarnings:  conf.QueueWarnings,
+		billingService: conf.BillingService,
+		userBanService: conf.UserBanService,
 	}
 }
 
@@ -83,8 +84,10 @@ func (mgr *VolcanojobMgr) RegisterPublic(_ *gin.RouterGroup) {}
 func (mgr *VolcanojobMgr) RegisterProtected(g *gin.RouterGroup) {
 	g.GET("", mgr.GetSelfJobs)
 	g.GET("facets", mgr.GetSelfJobFacets)
+	g.GET("queue", mgr.GetAccountQueue)
 	g.GET("all", mgr.GetAllJobsInDays)
 	g.GET("all/facets", mgr.GetAllJobFacets)
+	g.GET("all/active-counts", mgr.GetActiveJobCounts)
 	g.GET("user/:username", mgr.GetUserJobsInDays)
 	g.GET("user/:username/facets", mgr.GetUserJobFacets)
 	g.GET("billing", mgr.GetSelfJobBilling)
@@ -101,37 +104,41 @@ func (mgr *VolcanojobMgr) RegisterProtected(g *gin.RouterGroup) {
 	g.PUT(":name/alert", mgr.ToggleAlertState)
 
 	// open ssh
-	g.POST(":name/ssh", mgr.OpenSSH)
+	g.POST(":name/ssh", mgr.UserOpenSSH)
+	g.GET(":name/exec", mgr.UserExec)
 
 	// snapshot - 通用作业快照功能，适用于 Jupyter 和 Custom 类型作业
 	g.POST(":name/snapshot", mgr.CreateSnapshot)
 
 	// jupyter
-	g.POST("jupyter", mgr.CreateJupyterJob)
+	g.POST("jupyter", withAgentJobSubmission("jpt", mgr.CreateJupyterJob))
 	g.GET(":name/token", mgr.GetJobToken)
 
 	// webide
-	g.POST("webide", mgr.CreateWebIDEJob)
+	g.POST("webide", withAgentJobSubmission("vsc", mgr.CreateWebIDEJob))
 	g.GET(":name/secret", mgr.GetWebIDESecret)
 
 	// training
-	g.POST("training", mgr.CreateTrainingJob)
+	g.POST("training", withAgentJobSubmission("sg", mgr.CreateTrainingJob))
 
 	// tensorflow
-	g.POST("tensorflow", mgr.CreateTensorflowJob)
+	g.POST("tensorflow", withAgentJobSubmission("tf", mgr.CreateTensorflowJob))
 
 	// pytorch
-	g.POST("pytorch", mgr.CreatePytorchJob)
+	g.POST("pytorch", withAgentJobSubmission("pyt", mgr.CreatePytorchJob))
 }
 
 func (mgr *VolcanojobMgr) RegisterAdmin(g *gin.RouterGroup) {
 	g.GET("", mgr.GetAllJobsInDays)
 	g.GET("facets", mgr.GetAllJobFacets)
+	g.GET("queue", mgr.GetAdminQueue)
 	g.GET("user/:username", mgr.GetUserJobsInDays)
 	g.GET("user/:username/facets", mgr.GetUserJobFacets)
 	g.GET("billing", mgr.GetAllJobBillingInDays)
 	g.GET("billing/user/:username", mgr.GetUserJobBillingInDays)
+	g.GET(":name/detail", mgr.AdminGetJobDetail)
 	g.GET(":name/billing", mgr.GetJobBillingDetail)
+	g.GET(":name/exec", mgr.AdminExec)
 	// delete job
 	g.DELETE(":name", mgr.AdminDeleteJob)
 }
@@ -146,9 +153,8 @@ const (
 	AnnotationKeyWebIDE                  = "crater.raids.io/webide-token"  // WebIDE token cache
 	AnnotationKeyAlertEnabled            = "crater.raids.io/alert-enabled" // 是否开启告警
 	AnnotationKeySSHEnabled              = "crater.raids.io/ssh-enabled"   // SSH 缓存，格式为 "ip:port"
-	AnnotationKeyUserID                  = "crater.raids.io/user-id"
+	AnnotationKeyUserID                  = vcjobservice.AnnotationKeyUserID
 	AnnotationKeyForwards                = "crater.raids.io/forwards"
-	AnnotationKeyScheduleType            = vcjobservice.AnnotationKeyScheduleType
 	AnnotationKeyWaitingToleranceSeconds = vcjobservice.AnnotationKeyWaitingToleranceSeconds
 
 	// VolumeData  = "crater-rw-workspace"
@@ -183,28 +189,23 @@ const (
 
 type Forward = vcjobservice.Forward
 
-func (mgr *VolcanojobMgr) checkBillingBeforeCreate(
-	c *gin.Context,
-	userID uint,
-	accountID uint,
-	scheduleType model.ScheduleType,
-) error {
+func (mgr *VolcanojobMgr) checkBillingBeforeCreate(c *gin.Context, userID, accountID uint) error {
 	if mgr.billingService == nil {
 		return nil
 	}
-	return mgr.billingService.OnJobCreateCheck(c.Request.Context(), userID, accountID, &scheduleType)
+	return mgr.billingService.OnJobCreateCheck(c.Request.Context(), userID, accountID)
 }
 
 func (mgr *VolcanojobMgr) preCheckCreateJob(
 	c *gin.Context,
 	token util.JWTMessage,
-	scheduleType model.ScheduleType,
 	requireInteractiveLimit bool,
 ) bool {
 	if !handler.RequireUserBanCapability(c, mgr.userBanService, service.UserBanCapabilityJobSubmission) {
 		return false
 	}
-	if err := mgr.checkBillingBeforeCreate(c, token.UserID, token.AccountID, scheduleType); err != nil {
+	if err := mgr.checkBillingBeforeCreate(c, token.UserID, token.AccountID); err != nil {
+		recordAgentJobError(c, "billing_blocked")
 		resputil.Error(c, err.Error(), resputil.BusinessLogicError)
 		return false
 	}
@@ -220,6 +221,7 @@ func (mgr *VolcanojobMgr) preCheckCreateJob(
 		return false
 	}
 	if len(exceededResources) > 0 {
+		recordAgentJobError(c, "quota_exceeded")
 		resputil.Error(c, fmt.Sprintf("%v", exceededResources), resputil.NotSpecified)
 		return false
 	}
@@ -233,72 +235,32 @@ type (
 	}
 
 	CreateJobCommon struct {
-		Name              string                       `json:"name" binding:"required"`
-		VolumeMounts      []util.VolumeMount           `json:"volumeMounts,omitempty"`
-		DatasetMounts     []DatasetMount               `json:"datasetMounts,omitempty"`
-		Envs              []v1.EnvVar                  `json:"envs,omitempty"`
-		Selectors         []v1.NodeSelectorRequirement `json:"selectors,omitempty"`
-		Template          string                       `json:"template"`
-		AlertEnabled      bool                         `json:"alertEnabled"`
-		CpuPinningEnabled bool                         `json:"cpuPinningEnabled"`
-		Forwards          []Forward                    `json:"forwards,omitempty"`
-		ScheduleType      *model.ScheduleType          `json:"scheduleType,omitempty"`
+		Name          string                       `json:"name" binding:"required"`
+		VolumeMounts  []util.VolumeMount           `json:"volumeMounts,omitempty"`
+		DatasetMounts []DatasetMount               `json:"datasetMounts,omitempty"`
+		Envs          []v1.EnvVar                  `json:"envs,omitempty"`
+		Selectors     []v1.NodeSelectorRequirement `json:"selectors,omitempty"`
+		Template      string                       `json:"template"`
+		AlertEnabled  bool                         `json:"alertEnabled"`
+		// SysAdminEnabled is opt-in for this creation only and requires administrator authorization.
+		SysAdminEnabled   bool      `json:"sysAdminEnabled"`
+		CpuPinningEnabled bool      `json:"cpuPinningEnabled"`
+		Forwards          []Forward `json:"forwards,omitempty"`
 	}
 )
 
-func (req *CreateJobCommon) validateScheduleOptions(allowBackfill bool) (model.ScheduleType, error) {
-	scheduleType := model.ScheduleTypeNormal
-	if req.ScheduleType != nil {
-		scheduleType = *req.ScheduleType
-	}
-
-	switch scheduleType {
-	case model.ScheduleTypeNormal, model.ScheduleTypeBackfill:
-	default:
-		return model.ScheduleTypeNormal, fmt.Errorf(
-			"scheduleType must be %d or %d",
-			model.ScheduleTypeBackfill,
-			model.ScheduleTypeNormal,
-		)
-	}
-	if scheduleType == model.ScheduleTypeBackfill && !allowBackfill {
-		return model.ScheduleTypeNormal, fmt.Errorf(
-			"backfill scheduleType is only supported for jupyter, webide, and custom training jobs",
-		)
-	}
-
-	req.ScheduleType = ptr.To(scheduleType)
-	return scheduleType, nil
-}
-
-type jobScheduleMetadata struct {
-	ScheduleType            model.ScheduleType
-	WaitingToleranceSeconds *int64
-}
-
-func (mgr *VolcanojobMgr) resolveJobScheduleMetadata(
-	ctx context.Context,
-	scheduleType model.ScheduleType,
-) (*jobScheduleMetadata, error) {
+// resolveWaitingTolerance returns the platform default stamped onto every submitted job; the extender
+// reads it back to decide when a waiting job has timed out.
+func (mgr *VolcanojobMgr) resolveWaitingTolerance(ctx context.Context) (*int64, error) {
 	if mgr.configService == nil {
 		return nil, fmt.Errorf("config service is not initialized")
 	}
 
-	cfg, err := mgr.configService.GetPrequeueConfig(ctx)
+	cfg, err := mgr.configService.GetSchedulerExtenderConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if scheduleType == model.ScheduleTypeBackfill {
-		if !cfg.BackfillEnabled {
-			return nil, fmt.Errorf("backfill scheduleType is disabled by prequeue configuration")
-		}
-		return &jobScheduleMetadata{ScheduleType: scheduleType}, nil
-	}
-	waitingToleranceSeconds := cfg.NormalJobWaitingToleranceSeconds
-	return &jobScheduleMetadata{
-		ScheduleType:            scheduleType,
-		WaitingToleranceSeconds: &waitingToleranceSeconds,
-	}, nil
+	return &cfg.JobWaitingToleranceSeconds, nil
 }
 
 // DeleteJob godoc
@@ -392,14 +354,14 @@ func buildDeleteJobOperationRecorder(
 
 func (mgr *VolcanojobMgr) getDeleteJobRecord(c *gin.Context, jobName string) (*model.Job, error) {
 	token := util.GetToken(c)
-	return getJob(c, jobName, &token)
+	return getJob(c.Request.Context(), jobName, &token)
 }
 
 func (mgr *VolcanojobMgr) buildDeleteJobPlan(c *gin.Context, jobRecord *model.Job) (*deleteJobPlan, error) {
 	clusterJob := &batch.Job{}
 	namespace := config.GetConfig().Namespaces.Job
 	if err := mgr.client.Get(c, client.ObjectKey{Name: jobRecord.JobName, Namespace: namespace}, clusterJob); err != nil {
-		if errors.IsNotFound(err) {
+		if k8serrors.IsNotFound(err) {
 			return &deleteJobPlan{
 				shouldDeleteRecord: jobRecord.Status != model.Prequeue,
 				shouldDeleteJob:    false,
@@ -429,8 +391,17 @@ func (mgr *VolcanojobMgr) applyDeleteJobPlan(c *gin.Context, record *model.Job, 
 		if err := mgr.settleJobBeforeDelete(c, record, plan.clusterJob); err != nil {
 			return err
 		}
-		_, err := j.WithContext(c).Where(j.JobName.Eq(record.JobName)).Delete()
-		return err
+		completedAt := resolveDeleteSettlementTime(record, plan.clusterJob)
+		return query.Q.Transaction(func(tx *query.Query) error {
+			j := tx.Job
+			withoutCompletion := j.WithContext(c).Where(j.CompletedTimestamp.IsNull()).Or(j.CompletedTimestamp.Eq(time.Time{}))
+			if _, err := j.WithContext(c).Where(j.JobName.Eq(record.JobName), withoutCompletion).
+				UpdateSimple(j.CompletedTimestamp.Value(completedAt)); err != nil {
+				return err
+			}
+			_, err := j.WithContext(c).Where(j.JobName.Eq(record.JobName)).Delete()
+			return err
+		})
 	}
 
 	completedAt := time.Now()
@@ -505,14 +476,6 @@ func (mgr *VolcanojobMgr) deleteJob(c *gin.Context, recordAdminOperation bool) {
 	)
 
 	resputil.Success(c, nil)
-	mgr.notifyDeletedPrequeue(plan.shouldDeleteRecord)
-}
-
-func (mgr *VolcanojobMgr) notifyDeletedPrequeue(shouldDeleteRecord bool) {
-	if !shouldDeleteRecord || mgr.prequeueWatcher == nil {
-		return
-	}
-	mgr.prequeueWatcher.RequestFullScan()
 }
 
 func (mgr *VolcanojobMgr) settleJobBeforeDelete(c *gin.Context, record *model.Job, job *batch.Job) error {
@@ -574,24 +537,26 @@ type GetJobLogResp struct {
 
 type (
 	JobResp struct {
-		Name                    string             `json:"name"`
-		JobName                 string             `json:"jobName"`
-		Owner                   string             `json:"owner"`
-		UserInfo                model.UserInfo     `json:"userInfo"`
-		JobType                 string             `json:"jobType"`
-		ScheduleType            model.ScheduleType `json:"scheduleType"`
-		WaitingToleranceSeconds *int64             `json:"waitingToleranceSeconds,omitempty"`
-		Queue                   string             `json:"queue"`
-		Status                  string             `json:"status"`
-		CreationTimestamp       metav1.Time        `json:"createdAt"`
-		RunningTimestamp        metav1.Time        `json:"startedAt"`
-		CompletedTimestamp      metav1.Time        `json:"completedAt"`
-		Nodes                   []string           `json:"nodes"`
-		Resources               v1.ResourceList    `json:"resources"`
-		Locked                  bool               `json:"locked"`
-		PermanentLocked         bool               `json:"permanentLocked"`
-		LockedTimestamp         metav1.Time        `json:"lockedTimestamp"`
-		BilledPointsTotal       float64            `json:"billedPointsTotal"`
+		Name                    string           `json:"name"`
+		JobName                 string           `json:"jobName"`
+		Owner                   string           `json:"owner"`
+		UserInfo                model.UserInfo   `json:"userInfo"`
+		JobType                 string           `json:"jobType"`
+		ClientInfo              *util.ClientInfo `json:"clientInfo"`
+		WaitingToleranceSeconds *int64           `json:"waitingToleranceSeconds,omitempty"`
+		Queue                   string           `json:"queue"`
+		AccountName             string           `json:"accountName"`
+		Status                  string           `json:"status"`
+		PodGroupPhase           string           `json:"podGroupPhase,omitempty"`
+		CreationTimestamp       metav1.Time      `json:"createdAt"`
+		RunningTimestamp        metav1.Time      `json:"startedAt"`
+		CompletedTimestamp      metav1.Time      `json:"completedAt"`
+		Nodes                   []string         `json:"nodes"`
+		Resources               v1.ResourceList  `json:"resources"`
+		Locked                  bool             `json:"locked"`
+		PermanentLocked         bool             `json:"permanentLocked"`
+		LockedTimestamp         metav1.Time      `json:"lockedTimestamp"`
+		BilledPointsTotal       float64          `json:"billedPointsTotal"`
 	}
 
 	JobBillingResp struct {
@@ -611,46 +576,47 @@ type (
 //	@Security		Bearer
 //	@Param			page		query	int	false	"Page number"
 //	@Param			page_size	query	int	false	"Page size, 1-200"
-//	@Param			sort		query	string	false	"Sort fields"
+//	@Param			sort		query	string	false	"Sort up to 3 fields including phase and id, prefix - for descending, unknown phases last"
 //	@Param			search		query	string	false	"Search jobs"
 //	@Param			days		query	int	false	"Number of days to look back, -1 for all"
 //	@Param			job_type	query	[]string	false	"Job types" collectionFormat(multi)
-//	@Param			schedule_type	query	[]int	false	"Schedule types" collectionFormat(multi)
 //	@Param			status		query	[]string	false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param			node		query	string	false	"Node name"
 //	@Success		200	{object}	resputil.Response[resputil.Page[JobResp]]	"Volcano Job List"
 //	@Failure		400	{object}	resputil.Response[any]	"Request parameter error"
 //	@Failure		500	{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetSelfJobs(c *gin.Context) {
-	token := util.GetToken(c)
-	mgr.listJobs(c, -1, jobListScope{
-		UserID:    &token.UserID,
-		AccountID: &token.AccountID,
-	})
+	mgr.listJobs(c, -1, selfJobScope(c))
 }
 
 // GetAllJobsInDays godoc
 //
 //	@Summary		Get all of the jobs
-//	@Description	返回指定天数内的所有作业，默认为14天
+//	@Description	List jobs submitted within the requested time range.
 //	@Tags			VolcanoJob
 //	@Accept			json
 //	@Produce		json
 //	@Security		Bearer
-//	@Param			days	query		int						false	"Number of days to look back, default is 14"	default(14)
+//	@Param			days	query	int	false	"Number of days to look back, -1 for all"	default(7)
+//	@Param			include_running	query	bool	false	"Include jobs still running from before the time range"
 //	@Param			page		query	int	false	"Page number"
 //	@Param			page_size	query	int	false	"Page size, 1-200"
-//	@Param			sort		query	string	false	"Sort fields"
+//	@Param			sort		query	string	false	"Sort up to 3 fields including phase and id, prefix - for descending, unknown phases last"
 //	@Param			search		query	string	false	"Search jobs"
 //	@Param			job_type	query	[]string	false	"Job types" collectionFormat(multi)
-//	@Param			schedule_type	query	[]int	false	"Schedule types" collectionFormat(multi)
 //	@Param			status		query	[]string	false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param			node		query	string	false	"Node name"
 //	@Success		200		{object}	resputil.Response[resputil.Page[JobResp]]	"admin get Volcano Job List"
 //	@Failure		400		{object}	resputil.Response[any]	"admin Request parameter error"
 //	@Failure		500		{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs/all [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetAllJobsInDays(c *gin.Context) {
 	mgr.listJobs(c, allJobsDefaultDays, jobListScope{})
 }
@@ -661,7 +627,7 @@ func (mgr *VolcanojobMgr) listJobs(c *gin.Context, defaultDays int, scope jobLis
 		resputil.HandleError(c, err)
 		return
 	}
-	jobs, total, err := findJobs(c, scope, &request, defaultDays)
+	jobs, total, err := findJobs(c.Request.Context(), scope, &request, defaultDays)
 	if err != nil {
 		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list jobs failed"))
 		return
@@ -677,46 +643,68 @@ func (mgr *VolcanojobMgr) listJobs(c *gin.Context, defaultDays int, scope jobLis
 // GetSelfJobFacets godoc
 //
 //	@Summary	Get job facets for the current user
+//	@Description	Each facet ignores its own filter. Other filters, including the other status dimension, and scopes apply.
 //	@Tags		VolcanoJob
 //	@Produce	json
 //	@Security	Bearer
 //	@Param		days	query	int	false	"Number of days to look back, -1 for all"
 //	@Param		search	query	string	false	"Search jobs"
 //	@Param		job_type	query	[]string	false	"Job types" collectionFormat(multi)
-//	@Param		schedule_type	query	[]int	false	"Schedule types" collectionFormat(multi)
 //	@Param		status	query	[]string	false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param		node	query	string	false	"Node name"
 //	@Success	200	{object}	resputil.Response[resputil.FacetResponse]
 //	@Router		/v1/vcjobs/facets [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetSelfJobFacets(c *gin.Context) {
-	token := util.GetToken(c)
-	mgr.listJobFacets(c, -1, jobListScope{
-		UserID:    &token.UserID,
-		AccountID: &token.AccountID,
-	}, false)
+	mgr.listJobFacets(c, -1, selfJobScope(c), false)
 }
 
 // GetAllJobFacets godoc
 //
 //	@Summary	Get all visible job facets
+//	@Description	Each facet ignores its own filter. Other filters, including the other status dimension, and scopes apply.
 //	@Tags		VolcanoJob
 //	@Produce	json
 //	@Security	Bearer
 //	@Param		days	query	int	false	"Number of days to look back, -1 for all"
+//	@Param		include_running	query	bool	false	"Include jobs still running from before the time range"
+//	@Param		summary	query	string	false	"Return submitter counts across all statuses in place of running-only owner and GPU counts" Enums(submissions)
 //	@Param		search	query	string	false	"Search jobs"
 //	@Param		job_type	query	[]string	false	"Job types" collectionFormat(multi)
-//	@Param		schedule_type	query	[]int	false	"Schedule types" collectionFormat(multi)
 //	@Param		status	query	[]string	false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param		node	query	string	false	"Node name"
 //	@Success	200	{object}	resputil.Response[resputil.FacetResponse]
 //	@Router		/v1/vcjobs/all/facets [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetAllJobFacets(c *gin.Context) {
 	mgr.listJobFacets(c, allJobsDefaultDays, jobListScope{}, true)
+}
+
+// GetActiveJobCounts godoc
+//
+//	@Summary	Count current running jobs, waiting jobs, and distinct submitters of running jobs
+//	@Tags		VolcanoJob
+//	@Produce	json
+//	@Security	Bearer
+//	@Success	200	{object}	resputil.Response[ActiveJobCounts]
+//	@Router		/v1/vcjobs/all/active-counts [get]
+func (mgr *VolcanojobMgr) GetActiveJobCounts(c *gin.Context) {
+	counts, err := countActiveJobs(c)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "count active jobs failed"))
+		return
+	}
+	resputil.Success(c, counts)
 }
 
 // GetUserJobFacets godoc
 //
 //	@Summary	Get job facets for a user
+//	@Description	Each facet ignores its own filter. Other filters, including the other status dimension, and scopes apply.
 //	@Tags		VolcanoJob
 //	@Produce	json
 //	@Security	Bearer
@@ -724,11 +712,13 @@ func (mgr *VolcanojobMgr) GetAllJobFacets(c *gin.Context) {
 //	@Param		days	query	int	false	"Number of days to look back, -1 for all"
 //	@Param		search	query	string	false	"Search jobs"
 //	@Param		job_type	query	[]string	false	"Job types" collectionFormat(multi)
-//	@Param		schedule_type	query	[]int	false	"Schedule types" collectionFormat(multi)
 //	@Param		status	query	[]string	false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param		node	query	string	false	"Node name"
 //	@Success	200	{object}	resputil.Response[resputil.FacetResponse]
 //	@Router		/v1/vcjobs/user/{username}/facets [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetUserJobFacets(c *gin.Context) {
 	scope, ok := resolveJobUserScope(c)
 	if !ok {
@@ -748,7 +738,7 @@ func (mgr *VolcanojobMgr) listJobFacets(
 		resputil.HandleError(c, err)
 		return
 	}
-	facets, err := findJobFacets(c, scope, &request, defaultDays, includeOverview)
+	facets, err := findJobFacets(c.Request.Context(), scope, &request, defaultDays, includeOverview)
 	if err != nil {
 		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list job facets failed"))
 		return
@@ -763,7 +753,7 @@ func resolveJobUserScope(c *gin.Context) (jobListScope, bool) {
 		return jobListScope{}, false
 	}
 	u := query.User
-	targetUser, err := u.WithContext(c).Where(u.Name.Eq(username)).First()
+	targetUser, err := u.WithContext(c.Request.Context()).Where(u.Name.Eq(username)).First()
 	if err != nil {
 		resputil.HandleError(c, bizerr.NotFound.DataBaseNotFound.Wrap(err, "user not found"))
 		return jobListScope{}, false
@@ -887,11 +877,11 @@ func (mgr *VolcanojobMgr) GetUserJobBillingInDays(c *gin.Context) {
 //	@Param			days		query		int						false	"Number of days to look back, default is 30, -1 for all"	default(30)
 //	@Param			page		query		int					false	"Page number"
 //	@Param			page_size	query		int					false	"Page size, 1-200"
-//	@Param			sort		query		string				false	"Sort fields"
+//	@Param			sort		query		string				false	"Sort up to 3 fields including phase and id, prefix - for descending, unknown phases last"
 //	@Param			search		query		string				false	"Search jobs"
 //	@Param			job_type	query		[]string			false	"Job types" collectionFormat(multi)
-//	@Param			schedule_type	query		[]int				false	"Schedule types" collectionFormat(multi)
 //	@Param			status		query		[]string			false	"Job statuses" collectionFormat(multi)
+//	@Param		phase	query	[]string	false	"UI phases AND status, repeat or comma-separate up to 20 values. Init encodes empty. Pending includes legacy Prequeue" Enums(Init,Pending,Inqueue,Starting,Running,Restarting,Completing,Completed,Aborting,Aborted,Terminating,Terminated,Failed,Deleted,Freed) collectionFormat(multi)
 //	@Param			node		query		string				false	"Node name"
 //	@Success		200			{object}	resputil.Response[resputil.Page[JobResp]]	"User's Job List"
 //	@Failure		400			{object}	resputil.Response[any]	"Request parameter error"
@@ -899,6 +889,8 @@ func (mgr *VolcanojobMgr) GetUserJobBillingInDays(c *gin.Context) {
 //	@Failure		404			{object}	resputil.Response[any]	"User not found"
 //	@Failure		500			{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs/user/{username} [get]
+//
+//nolint:lll // Swag requires full parameter enum annotations on one line.
 func (mgr *VolcanojobMgr) GetUserJobsInDays(c *gin.Context) {
 	scope, ok := resolveJobUserScope(c)
 	if !ok {
@@ -911,10 +903,6 @@ func convertJobResp(jobs []*model.Job) []JobResp {
 	jobList := make([]JobResp, len(jobs))
 	for i := range jobs {
 		job := jobs[i]
-		scheduleType := model.ScheduleTypeNormal
-		if job.ScheduleType != nil {
-			scheduleType = *job.ScheduleType
-		}
 		jobList[i] = JobResp{
 			Name:    job.Name,
 			JobName: job.JobName,
@@ -924,10 +912,12 @@ func convertJobResp(jobs []*model.Job) []JobResp {
 				Nickname: job.User.Nickname,
 			},
 			JobType:                 string(job.JobType),
-			ScheduleType:            scheduleType,
+			ClientInfo:              util.DecodeClientInfo(job.ClientInfo),
 			WaitingToleranceSeconds: job.WaitingToleranceSeconds,
 			Queue:                   job.Account.Nickname, // 向后兼容，保持展示账号昵称
+			AccountName:             job.Account.Name,
 			Status:                  string(job.Status),
+			PodGroupPhase:           string(job.PodGroupPhase),
 			CreationTimestamp:       metav1.NewTime(job.CreationTimestamp),
 			RunningTimestamp:        metav1.NewTime(job.RunningTimestamp),
 			CompletedTimestamp:      metav1.NewTime(job.CompletedTimestamp),
@@ -951,11 +941,12 @@ type (
 		UserInfo                model.UserInfo                `json:"userInfo"`
 		JobName                 string                        `json:"jobName"`
 		JobType                 model.JobType                 `json:"jobType"`
-		ScheduleType            model.ScheduleType            `json:"scheduleType"`
+		ClientInfo              *util.ClientInfo              `json:"clientInfo"`
 		WaitingToleranceSeconds *int64                        `json:"waitingToleranceSeconds,omitempty"`
 		Queue                   string                        `json:"queue"`
 		Resources               v1.ResourceList               `json:"resources"`
 		Status                  batch.JobPhase                `json:"status"`
+		PodGroupPhase           scheduling.PodGroupPhase      `json:"podGroupPhase,omitempty"`
 		ProfileData             *monitor.ProfileData          `json:"profileData"`
 		ScheduleData            *model.ScheduleData           `json:"scheduleData"`
 		Events                  []v1.Event                    `json:"events"`
@@ -963,6 +954,9 @@ type (
 		CreationTimestamp       metav1.Time                   `json:"createdAt"`
 		RunningTimestamp        metav1.Time                   `json:"startedAt"`
 		CompletedTimestamp      metav1.Time                   `json:"completedAt"`
+		Locked                  bool                          `json:"locked"`
+		PermanentLocked         bool                          `json:"permanentLocked"`
+		LockedTimestamp         metav1.Time                   `json:"lockedTimestamp"`
 	}
 
 	// SSHPortData 定义 SSH 端口信息的结构体
@@ -997,14 +991,14 @@ type (
 
 // GetJobDetail godoc
 //
-//	@Summary		获取jupyter详情
-//	@Description	调用k8s get crd
+//	@Summary		获取作业详情
+//	@Description	按作业名称查询作业详情和锁定状态
 //	@Tags			VolcanoJob
 //	@Accept			json
 //	@Produce		json
 //	@Security		Bearer
 //	@Param			name	path		string					true	"Job Name"
-//	@Success		200		{object}	resputil.Response[any]	"任务描述"
+//	@Success		200		{object}	resputil.Response[JobDetailResp]	"作业详情（含 locked、permanentLocked 和 lockedTimestamp）"
 //	@Failure		400		{object}	resputil.Response[any]	"Request parameter error"
 //	@Failure		500		{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs/{name}/detail [get]
@@ -1018,12 +1012,49 @@ func (mgr *VolcanojobMgr) GetJobDetail(c *gin.Context) {
 	token := util.GetToken(c)
 
 	// find from db
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
 	}
+	writeJobDetail(c, job)
+}
 
+// AdminGetJobDetail godoc
+//
+//	@Summary		获取作业详情（管理员）
+//	@Description	按作业名称查询作业详情和锁定状态
+//	@Tags			VolcanoJob
+//	@Accept			json
+//	@Produce		json
+//	@Security		Bearer
+//	@Param			name	path		string					true	"Job Name"
+//	@Success		200		{object}	resputil.Response[JobDetailResp]	"作业详情（含 locked、permanentLocked 和 lockedTimestamp）"
+//	@Failure		400		{object}	resputil.Response[any]	"Request parameter error"
+//	@Failure		404		{object}	resputil.Response[any]	"Job not found"
+//	@Failure		500		{object}	resputil.Response[any]	"Database error"
+//	@Router			/v1/admin/vcjobs/{name}/detail [get]
+func (mgr *VolcanojobMgr) AdminGetJobDetail(c *gin.Context) {
+	var req JobActionReq
+	if err := c.ShouldBindUri(&req); err != nil {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.Wrap(err, "job name is required"))
+		return
+	}
+
+	token := util.GetToken(c)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			resputil.HandleError(c, bizerr.NotFound.DataBaseNotFound.New("job not found"))
+		} else {
+			resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "failed to load job details"))
+		}
+		return
+	}
+	writeJobDetail(c, job)
+}
+
+func writeJobDetail(c *gin.Context, job *model.Job) {
 	var profileData *monitor.ProfileData
 	if job.ProfileData != nil {
 		profileData = job.ProfileData.Data()
@@ -1040,10 +1071,6 @@ func (mgr *VolcanojobMgr) GetJobDetail(c *gin.Context) {
 	if job.TerminatedStates != nil {
 		terminatedStates = job.TerminatedStates.Data()
 	}
-	scheduleType := model.ScheduleTypeNormal
-	if job.ScheduleType != nil {
-		scheduleType = *job.ScheduleType
-	}
 	jobDetail := JobDetailResp{
 		Name:      job.Name,
 		Namespace: job.Attributes.Data().Namespace,
@@ -1055,10 +1082,11 @@ func (mgr *VolcanojobMgr) GetJobDetail(c *gin.Context) {
 		},
 		JobName:                 job.JobName,
 		JobType:                 job.JobType,
-		ScheduleType:            scheduleType,
+		ClientInfo:              util.DecodeClientInfo(job.ClientInfo),
 		WaitingToleranceSeconds: job.WaitingToleranceSeconds,
 		Queue:                   job.Account.Nickname,
 		Status:                  job.Status,
+		PodGroupPhase:           job.PodGroupPhase,
 		Resources:               job.Resources.Data(),
 		ProfileData:             profileData,
 		ScheduleData:            scheduleData,
@@ -1067,6 +1095,9 @@ func (mgr *VolcanojobMgr) GetJobDetail(c *gin.Context) {
 		CreationTimestamp:       metav1.NewTime(job.CreationTimestamp),
 		RunningTimestamp:        metav1.NewTime(job.RunningTimestamp),
 		CompletedTimestamp:      metav1.NewTime(job.CompletedTimestamp),
+		Locked:                  job.LockedTimestamp.After(utils.GetLocalTime()),
+		PermanentLocked:         utils.IsPermanentTime(job.LockedTimestamp),
+		LockedTimestamp:         metav1.NewTime(job.LockedTimestamp),
 	}
 	resputil.Success(c, jobDetail)
 }
@@ -1083,7 +1114,7 @@ func (mgr *VolcanojobMgr) GetJobBillingDetail(c *gin.Context) {
 	}
 
 	token := util.GetToken(c)
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -1094,124 +1125,6 @@ func (mgr *VolcanojobMgr) GetJobBillingDetail(c *gin.Context) {
 		Name:              job.Name,
 		BilledPointsTotal: service.ToDisplayPoints(job.BilledPointsTotal),
 	})
-}
-
-// OpenSSH godoc
-//
-//	@Summary		开启 SSH
-//	@Description	开启 SSH
-//	@Tags			VolcanoJob
-//	@Accept			json
-//	@Produce		json
-//	@Security		Bearer
-//	@Param			name	path		string					true	"Job Name"
-//	@Success		200		{object}	resputil.Response[any]	"SSH开启成功"
-//	@Failure		400		{object}	resputil.Response[any]	"Request parameter error"
-//	@Failure		500		{object}	resputil.Response[any]	"Other errors"
-//	@Router			/v1/vcjobs/{name}/ssh [post]
-func (mgr *VolcanojobMgr) OpenSSH(c *gin.Context) {
-	var req JobActionReq
-	if err := c.ShouldBindUri(&req); err != nil {
-		resputil.BadRequestError(c, err.Error())
-		return
-	}
-
-	token := util.GetToken(c)
-
-	job, err := getJob(c, req.JobName, &token)
-	if err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
-		return
-	}
-
-	if job.Status != batch.Running {
-		resputil.Error(c, "job is not running", resputil.NotSpecified)
-		return
-	}
-
-	vcjob := job.Attributes.Data()
-	namespace := job.Attributes.Data().Namespace
-	podName, podLabels := getPodNameAndLabelFromJob(vcjob)
-
-	var pod v1.Pod
-	if err = mgr.client.Get(c, client.ObjectKey{Namespace: namespace, Name: podName}, &pod); err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
-		return
-	}
-
-	// get container name
-	containerName := pod.Spec.Containers[0].Name
-
-	if v, ok := pod.Annotations[AnnotationKeySSHEnabled]; ok {
-		// 解析主机名和端口号 // Value 格式为 "ip:port"
-		splits := strings.Split(v, ":")
-		if len(splits) != 2 {
-			resputil.Error(c, "invalid ssh enabled value", resputil.NotSpecified)
-			return
-		}
-		resputil.Success(c, SSHInfo{
-			IP:   splits[0],
-			Port: splits[1],
-		})
-		return
-	}
-
-	// 检查并创建sshd用户，然后启动sshd服务
-	commands := []string{
-		"sh",
-		"-c",
-		`if ! id "sshd" &>/dev/null; then
-			echo "Creating SSHD user and group...";
-			groupadd sshd;
-			useradd -u 66 -g sshd -c "SSH daemon" -d /var/lib/sshd -s /sbin/nologin -m sshd;
-			echo "SSHD user creation completed";
-		else
-			echo "SSHD user already exists, skipping creation";
-		fi && 
-		service ssh restart`,
-	}
-
-	if _, err = mgr.execCommandInPod(c, namespace, podName, containerName, commands); err != nil {
-		resputil.Error(c, fmt.Sprintf("failed to setup and start ssh service in pod: %v", err), resputil.ServiceSshdNotFound)
-		return
-	}
-
-	ip, port, err := mgr.serviceManager.CreateNodePort(
-		c,
-		[]metav1.OwnerReference{
-			{
-				APIVersion:         "batch.volcano.sh/v1alpha1",
-				Kind:               "Job",
-				Name:               vcjob.Name,
-				UID:                vcjob.UID,
-				BlockOwnerDeletion: ptr.To(true),
-			},
-		},
-		podLabels,
-		ptr.To(v1.ServicePort{
-			Name:       "ssh",
-			Port:       SSHPort,
-			Protocol:   v1.ProtocolTCP,
-			TargetPort: intstr.FromInt(SSHPort),
-		}),
-		job.User.Name, // Pass the username
-	)
-	if err != nil {
-		resputil.Error(c, fmt.Sprintf("failed to create ssh service: %v", err), resputil.NotSpecified)
-		return
-	}
-
-	sshInfo := SSHInfo{
-		IP:   ip,
-		Port: fmt.Sprintf("%d", port),
-	}
-	sshInfoStr := fmt.Sprintf("%s:%d", ip, port)
-	pod.Annotations[AnnotationKeySSHEnabled] = sshInfoStr
-	if err := mgr.client.Update(c, &pod); err != nil {
-		klog.Errorf("failed to update pod annotation: %v", err)
-	}
-
-	resputil.Success(c, sshInfo)
 }
 
 // GetJobPods godoc
@@ -1237,7 +1150,7 @@ func (mgr *VolcanojobMgr) GetJobPods(c *gin.Context) {
 	token := util.GetToken(c)
 
 	// find from db
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -1310,7 +1223,7 @@ func (mgr *VolcanojobMgr) GetJobYaml(c *gin.Context) {
 
 	token := util.GetToken(c)
 	// find from db
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -1365,7 +1278,7 @@ func (mgr *VolcanojobMgr) GetJobTemplate(c *gin.Context) {
 		return
 	}
 	token := util.GetToken(c)
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -1395,7 +1308,7 @@ func (mgr *VolcanojobMgr) GetJobEvents(c *gin.Context) {
 
 	token := util.GetToken(c)
 	// find from db
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -1410,48 +1323,18 @@ func (mgr *VolcanojobMgr) GetJobEvents(c *gin.Context) {
 		resputil.HandleError(c, err)
 	}
 
-	// get job events
-	jobEvents, err := mgr.kubeClient.CoreV1().Events(vcjob.Namespace).List(c, metav1.ListOptions{
-		FieldSelector: fmt.Sprintf("involvedObject.name=%s", vcjob.Name),
-		TypeMeta:      metav1.TypeMeta{Kind: "Job", APIVersion: "batch.volcano.sh/v1alpha1"},
-	})
-	if err != nil {
-		fallbackToStoredEvents(bizerr.Internal.K8sServiceError.Wrap(err, "failed to list job events"))
+	if vcjob == nil {
+		fallbackToStoredEvents(bizerr.Internal.K8sServiceError.New("job specification is unavailable"))
 		return
 	}
-	events := jobEvents.Items
-	containsPodEvents := false
-
-	// get pod events
-	var podList = &v1.PodList{}
-	if value, ok := vcjob.Labels[crclient.LabelKeyBaseURL]; !ok {
-		fallbackToStoredEvents(bizerr.Internal.K8sServiceError.New("job label not found"))
+	evidence := jobevents.Collect(c, mgr.kubeClient, vcjob, 0)
+	if len(evidence.Errors) > 0 {
+		fallbackToStoredEvents(bizerr.Internal.K8sServiceError.Wrap(evidence.Errors[0], "failed to read job events"))
 		return
-	} else {
-		labels := client.MatchingLabels{crclient.LabelKeyBaseURL: value}
-		err = mgr.client.List(c, podList, client.InNamespace(vcjob.Namespace), labels)
-		if err != nil {
-			fallbackToStoredEvents(bizerr.Internal.K8sServiceError.Wrap(err, "failed to list job pods"))
-			return
-		}
 	}
-
-	for i := range podList.Items {
-		pod := &podList.Items[i]
-		podEvents, err := mgr.kubeClient.CoreV1().Events(vcjob.Namespace).List(c, metav1.ListOptions{
-			FieldSelector: fmt.Sprintf("involvedObject.name=%s", pod.Name),
-			TypeMeta:      metav1.TypeMeta{Kind: "Pod"},
-		})
-		if err != nil {
-			fallbackToStoredEvents(bizerr.Internal.K8sServiceError.Wrap(err, "failed to list pod events"))
-			return
-		}
-		// 如果存在 Pod 事件，则不返回 Job 事件
-		if len(podEvents.Items) > 0 && !containsPodEvents {
-			containsPodEvents = true
-			events = []v1.Event{}
-		}
-		events = append(events, podEvents.Items...)
+	events := evidence.JobEvents
+	if len(evidence.PodEvents) > 0 {
+		events = evidence.PodEvents
 	}
 
 	if len(events) == 0 && len(storedEvents) > 0 {
@@ -1487,12 +1370,16 @@ func (mgr *VolcanojobMgr) ToggleAlertState(c *gin.Context) {
 	}
 
 	token := util.GetToken(c)
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
 	}
 
+	if !config.GetConfig().UserFieldEnabled("email") {
+		resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("Email is disabled"))
+		return
+	}
 	preStatus := job.AlertEnabled
 	j := query.Job
 	if _, err := j.WithContext(c).Where(j.JobName.Eq(req.JobName)).Update(j.AlertEnabled, !preStatus); err != nil {

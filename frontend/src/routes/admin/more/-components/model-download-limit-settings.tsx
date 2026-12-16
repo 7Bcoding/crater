@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query'
 import {
   CircleHelpIcon,
   DownloadIcon,
@@ -26,7 +25,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import SelectBox from '@/components/custom/select-box'
+import { AdminUserSelect } from '@/components/form/admin-user-select'
 import SimpleTooltip from '@/components/label/simple-tooltip'
 import {
   AlertDialog,
@@ -39,7 +38,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui-custom/alert-dialog'
 
-import { apiAdminUserList } from '@/services/api/admin/user'
 import { IAdminModelDownloadLimitConfig } from '@/services/api/system-config'
 
 interface ModelDownloadLimitSettingsProps {
@@ -67,17 +65,6 @@ export function ModelDownloadLimitSettings({
   const [whitelistUserIds, setWhitelistUserIds] = useState<string[]>([])
   const [pendingConfig, setPendingConfig] = useState<IAdminModelDownloadLimitConfig | null>(null)
   const [isConfirming, setIsConfirming] = useState(false)
-
-  const { data: userOptions = [] } = useQuery({
-    queryKey: ['admin', 'userlist'],
-    queryFn: apiAdminUserList,
-    select: (res) =>
-      res.data.map((user) => ({
-        value: String(user.id),
-        label: user.attributes.nickname || user.name,
-        labelNote: user.name,
-      })),
-  })
 
   useEffect(() => {
     if (!config) return
@@ -158,12 +145,19 @@ export function ModelDownloadLimitSettings({
           <TabsContent value="rules" className="mt-0 space-y-4">
             <div className="flex items-center justify-between rounded-lg border p-4 shadow-sm">
               <div>
-                <Label className="text-base">{t('systemConfig.modelDownloadLimit.enabled')}</Label>
+                <Label htmlFor="model-download-limit-enabled" className="text-base">
+                  {t('systemConfig.modelDownloadLimit.enabled')}
+                </Label>
                 <p className="text-muted-foreground text-sm">
                   {t('systemConfig.modelDownloadLimit.scopeDescription')}
                 </p>
               </div>
-              <Switch checked={enabled} onCheckedChange={setEnabled} disabled={controlsDisabled} />
+              <Switch
+                id="model-download-limit-enabled"
+                checked={enabled}
+                onCheckedChange={setEnabled}
+                disabled={controlsDisabled}
+              />
             </div>
             <div className="grid gap-4 md:grid-cols-3">
               <div className="space-y-2">
@@ -171,6 +165,7 @@ export function ModelDownloadLimitSettings({
                   {t('systemConfig.modelDownloadLimit.maxConcurrent')}
                   <SimpleTooltip
                     tooltip={t('systemConfig.modelDownloadLimit.maxConcurrentTooltip')}
+                    ariaLabel={t('systemConfig.modelDownloadLimit.maxConcurrentTooltip')}
                   >
                     <CircleHelpIcon className="text-muted-foreground ml-1 inline size-4 cursor-help" />
                   </SimpleTooltip>
@@ -187,7 +182,10 @@ export function ModelDownloadLimitSettings({
               <div className="space-y-2">
                 <Label htmlFor="model-download-window-hours">
                   {t('systemConfig.modelDownloadLimit.windowHours')}
-                  <SimpleTooltip tooltip={t('systemConfig.modelDownloadLimit.windowHoursTooltip')}>
+                  <SimpleTooltip
+                    tooltip={t('systemConfig.modelDownloadLimit.windowHoursTooltip')}
+                    ariaLabel={t('systemConfig.modelDownloadLimit.windowHoursTooltip')}
+                  >
                     <CircleHelpIcon className="text-muted-foreground ml-1 inline size-4 cursor-help" />
                   </SimpleTooltip>
                 </Label>
@@ -205,6 +203,7 @@ export function ModelDownloadLimitSettings({
                   {t('systemConfig.modelDownloadLimit.maxSuccessfulDownloads')}
                   <SimpleTooltip
                     tooltip={t('systemConfig.modelDownloadLimit.maxSuccessfulDownloadsTooltip')}
+                    ariaLabel={t('systemConfig.modelDownloadLimit.maxSuccessfulDownloadsTooltip')}
                   >
                     <CircleHelpIcon className="text-muted-foreground ml-1 inline size-4 cursor-help" />
                   </SimpleTooltip>
@@ -243,9 +242,8 @@ export function ModelDownloadLimitSettings({
                   })}
                 </Badge>
               </div>
-              <SelectBox
+              <AdminUserSelect
                 className="bg-background min-h-10"
-                options={userOptions}
                 value={whitelistUserIds}
                 onChange={setWhitelistUserIds}
                 withDialogOverlay={false}

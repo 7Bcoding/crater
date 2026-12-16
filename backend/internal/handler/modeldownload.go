@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,15 +23,16 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
-
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
 	"github.com/raids-lab/crater/internal/bizerr"
 	"github.com/raids-lab/crater/internal/governance/modeldataset"
+	"github.com/raids-lab/crater/internal/pagination"
+	"github.com/raids-lab/crater/internal/reclaim"
 	"github.com/raids-lab/crater/internal/resputil"
 	"github.com/raids-lab/crater/internal/service"
 	"github.com/raids-lab/crater/internal/util"
@@ -39,13 +41,15 @@ import (
 )
 
 const (
-	defaultDownloadLogTailLines int64 = 1000
-	maxStoredDownloadLogBytes         = 64 * 1024
-	maxCapturedReadmeBytes            = modeldataset.MaxStoredReadmeBytes
-	readmeLogChunkCharacters          = 4096
-	maxDownloadRevisionLength         = 128
-	CategoryModel                     = "model"
-	CategoryDataset                   = "dataset"
+	defaultDownloadLogTailLines   int64 = 1000
+	maxStoredDownloadLogBytes           = 64 * 1024
+	maxCapturedReadmeBytes              = modeldataset.MaxStoredReadmeBytes
+	readmeLogChunkCharacters            = 4096
+	maxDownloadRevisionLength           = 128
+	CategoryModel                       = "model"
+	CategoryDataset                     = "dataset"
+	modelDownloadModelsBasePath         = "public/Models"
+	modelDownloadDatasetsBasePath       = "public/Datasets"
 )
 
 //nolint:gochecknoinits // This is the standard way to register a gin handler.
@@ -80,6 +84,7 @@ func (mgr *ModelDownloadMgr) RegisterPublic(_ *gin.RouterGroup) {}
 func (mgr *ModelDownloadMgr) RegisterProtected(g *gin.RouterGroup) {
 	g.POST("/models/download", mgr.CreateDownload)
 	g.GET("/models/downloads", mgr.ListDownloads)
+	g.GET("/models/downloads/summary", mgr.ListDownloadsSummary)
 	g.GET("/models/downloads/:id", mgr.GetDownload)
 	g.GET("/models/downloads/:id/logs", mgr.GetDownloadLogs)
 	g.POST("/models/downloads/:id/retry", mgr.RetryDownload)
@@ -89,7 +94,7 @@ func (mgr *ModelDownloadMgr) RegisterProtected(g *gin.RouterGroup) {
 }
 
 func (mgr *ModelDownloadMgr) RegisterAdmin(g *gin.RouterGroup) {
-	g.GET("/models/downloads", mgr.ListAllDownloads)
+	g.GET("/models/downloads", mgr.ListDownloads)
 	g.DELETE("/models/downloads/:id", mgr.AdminDeleteDownload)
 }
 
@@ -114,6 +119,7 @@ type DownloadActionReq struct {
 
 type ModelDownloadResp struct {
 	ID              uint             `json:"id"`
+	ResourceID      *uint            `json:"resourceId,omitempty"` // Linked resource, when available in a Ready download detail.
 	Name            string           `json:"name"`
 	Source          string           `json:"source"`
 	Category        string           `json:"category"`
@@ -153,18 +159,12 @@ const (
 	ModelDownloadRelationSubmitted = "submitted"
 )
 
-type ListDownloadsReq struct {
-	Page     int    `form:"page"`
-	PageSize int    `form:"pageSize,default=20"`
-	Category string `form:"category"`
-	Status   string `form:"status"`
-	Search   string `form:"search"`
-}
-
 type ModelDownloadListResp struct {
-	Total   int64               `json:"total"`
-	Items   []ModelDownloadResp `json:"items"`
-	Summary map[string]int64    `json:"summary"`
+	Page     int                 `json:"page,omitempty"`
+	PageSize int                 `json:"page_size,omitempty"`
+	Total    int64               `json:"total"`
+	Items    []ModelDownloadResp `json:"items"`
+	Summary  *map[string]int64   `json:"summary,omitempty"`
 }
 
 func bindDownloadAction(c *gin.Context) (DownloadActionReq, error) {
@@ -183,62 +183,44 @@ func (mgr *ModelDownloadMgr) requireDownloadCapability(c *gin.Context, category 
 	return RequireUserBanCapability(c, mgr.userBanService, capability)
 }
 
-func (mgr *ModelDownloadMgr) canViewDownloadLogs(
-	c *gin.Context, downloadID uint, token util.JWTMessage,
-) (bool, error) {
-	q := query.ModelDownload
-	download, err := q.WithContext(c).Where(q.ID.Eq(downloadID)).First()
-	if err != nil {
-		return false, bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found")
-	}
-	if download.CreatorID == token.UserID || token.RolePlatform == model.RoleAdmin {
-		return true, nil
-	}
-
-	qUserDownload := query.UserModelDownload
-	_, err = qUserDownload.WithContext(c).
-		Where(qUserDownload.UserID.Eq(token.UserID), qUserDownload.ModelDownloadID.Eq(downloadID)).
-		First()
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	return false, bizerr.Internal.DatabaseError.Wrap(err, "check download log permission failed")
+func downloadRequestsByUser(ctx context.Context, conn *query.Query, userID uint) query.IUserModelDownloadDo {
+	q := conn.UserModelDownload
+	return q.WithContext(ctx).Where(q.UserID.Eq(userID))
 }
 
-func (mgr *ModelDownloadMgr) applyDownloadUserContext(
-	c *gin.Context, downloads []*model.ModelDownload, responses []ModelDownloadResp, token util.JWTMessage,
+func downloadRelation(creatorID, userID uint, requested bool) string {
+	switch {
+	case creatorID == userID:
+		return ModelDownloadRelationCreator
+	case requested:
+		return ModelDownloadRelationSubmitted
+	default:
+		return ModelDownloadRelationNone
+	}
+}
+
+func canViewDownloadLogs(admin bool, relation string) bool {
+	return admin ||
+		relation == ModelDownloadRelationCreator || relation == ModelDownloadRelationSubmitted
+}
+
+func readDownloadLogRecord(ctx context.Context, id uint) (*model.ModelDownload, error) {
+	q := query.ModelDownload
+	return q.WithContext(ctx).Select(q.Status, q.UpdatedAt, q.Message, q.Logs, q.LogsSavedAt).Where(q.ID.Eq(id)).First()
+}
+
+func applyDownloadUserContext(
+	ctx context.Context, conn *query.Query, responses []ModelDownloadResp, token util.JWTMessage,
 ) error {
-	if len(downloads) != len(responses) {
-		return bizerr.Internal.DatabaseError.New("download responses do not match download records")
-	}
-	downloadsByID := make(map[uint]*model.ModelDownload, len(downloads))
-	for _, download := range downloads {
-		downloadsByID[download.ID] = download
-	}
-	ids := make([]uint, 0, len(downloads))
-	for i := range responses {
-		response := &responses[i]
-		download, ok := downloadsByID[response.ID]
-		if !ok {
-			return bizerr.Internal.DatabaseError.New("download response does not match download record")
-		}
-		if token.RolePlatform == model.RoleAdmin {
-			response.CanViewLogs = true
-		}
-		if download.CreatorID == token.UserID {
-			response.CanViewLogs = true
-		}
-		ids = append(ids, download.ID)
-	}
-	if len(ids) == 0 {
+	if len(responses) == 0 {
 		return nil
 	}
-
-	q := query.UserModelDownload
-	associations, err := q.WithContext(c).
+	ids := make([]uint, len(responses))
+	for i := range responses {
+		ids[i] = responses[i].ID
+	}
+	q := conn.UserModelDownload
+	associations, err := q.WithContext(ctx).
 		Preload(q.User).
 		Where(q.ModelDownloadID.In(ids...)).
 		Order(q.CreatedAt.Asc()).
@@ -281,10 +263,10 @@ func applyDownloadRequesters(
 		if response.Requesters == nil {
 			response.Requesters = []model.UserInfo{}
 		}
-		if _, ok := requestedByCurrentUser[response.ID]; ok && response.Relation != ModelDownloadRelationCreator {
+		if _, requested := requestedByCurrentUser[response.ID]; requested && response.Relation != ModelDownloadRelationCreator {
 			response.Relation = ModelDownloadRelationSubmitted
-			response.CanViewLogs = true
 		}
+		response.CanViewLogs = response.CanViewLogs || canViewDownloadLogs(token.RolePlatform == model.RoleAdmin, response.Relation)
 	}
 }
 
@@ -309,142 +291,140 @@ func (mgr *ModelDownloadMgr) associateUserWithDownload(
 	return nil
 }
 
-// findReadyOrOngoingDownload only reuses a download with the exact requested
-// upstream identity. The canonical storage path is shared by all variants, so
-// a different source or revision must be reported as a conflict instead of
-// silently satisfying the request with unrelated files.
+// findReadyOrOngoingDownload reuses the one shared public copy for a logical
+// resource. It prefers Ready records, then an active record. The requested
+// revision is only a preference: this product currently exposes one reusable
+// revision for each name and category.
 func (mgr *ModelDownloadMgr) findReadyOrOngoingDownload(
 	c *gin.Context, txQ *query.Query,
-	name string, source model.ModelSource, category model.DownloadCategory, revision string,
+	name string, category model.DownloadCategory, revision string,
 ) (*model.ModelDownload, error) {
 	q := txQ.ModelDownload
 
-	readyDownload, err := q.WithContext(c).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where(q.Name.Eq(name), q.Source.Eq(string(source)), q.Category.Eq(string(category)),
-			q.Revision.Eq(revision),
-			q.Status.Eq(string(model.ModelDownloadStatusReady))).
-		First()
-	if err == nil {
-		return readyDownload, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, bizerr.Internal.DatabaseError.Wrap(err, "find ready logical download")
+	find := func(statuses []string, exactRevision bool) (*model.ModelDownload, error) {
+		builder := q.WithContext(c).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(q.Name.Eq(name), q.Category.Eq(string(category)))
+		if exactRevision {
+			builder = builder.Where(q.Revision.Eq(revision))
+		}
+		return builder.Where(q.Status.In(statuses...)).First()
 	}
 
-	ongoingDownload, err := q.WithContext(c).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where(q.Name.Eq(name), q.Source.Eq(string(source)), q.Category.Eq(string(category)),
-			q.Revision.Eq(revision),
-			q.Status.In(string(model.ModelDownloadStatusPending), string(model.ModelDownloadStatusDownloading),
-				string(model.ModelDownloadStatusPaused))).
-		First()
-	if err == nil {
-		return ongoingDownload, nil
+	readyStatuses := []string{string(model.ModelDownloadStatusReady)}
+	ongoingStatuses := []string{
+		string(model.ModelDownloadStatusPending),
+		string(model.ModelDownloadStatusDownloading),
+		string(model.ModelDownloadStatusPaused),
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, bizerr.Internal.DatabaseError.Wrap(err, "find ongoing logical download")
+	for _, querySpec := range []struct {
+		statuses      []string
+		exactRevision bool
+	}{
+		{statuses: readyStatuses, exactRevision: true},
+		{statuses: readyStatuses, exactRevision: false},
+		{statuses: ongoingStatuses, exactRevision: true},
+		{statuses: ongoingStatuses, exactRevision: false},
+	} {
+		download, err := find(querySpec.statuses, querySpec.exactRevision)
+		if err == nil {
+			return download, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, bizerr.Internal.DatabaseError.Wrap(err, "find reusable logical download")
+		}
 	}
 	return nil, nil
 }
 
-// lockModelDownloadIdentity serializes first-time downloads whose current
-// database uniqueness still differs by source and revision. Existing
-// installations may contain more than one historical record, so changing the
-// unique index in place would make upgrades fail; a PostgreSQL transaction
-// advisory lock prevents two new variants from racing into the same short path.
-func lockModelDownloadIdentity(
-	c *gin.Context, txQ *query.Query, name string, category model.DownloadCategory,
-) error {
-	db := txQ.ModelDownload.WithContext(c).UnderlyingDB()
-	if db.Name() != "postgres" {
-		return nil
-	}
-	identity := string(category) + ":" + name
-	if err := db.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", identity).Error; err != nil {
-		return bizerr.Internal.DatabaseError.Wrap(err, "lock logical download identity")
-	}
-	return nil
-}
-
 func updateDownloadAndReleaseQuota(
-	ctx context.Context, downloadID uint, updates map[string]any,
+	ctx context.Context, db *gorm.DB, download *model.ModelDownload, updates map[string]any,
 ) error {
-	return query.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.ModelDownload{}).Where("id = ?", downloadID).Updates(updates).Error; err != nil {
-			return err
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.ModelDownload{}).
+			Where("id = ? AND status = ? AND job_name = ?", download.ID, download.Status, download.JobName).
+			Updates(updates)
+		if result.Error != nil {
+			return result.Error
 		}
-		return service.ReleaseModelDownloadQuotaReservation(ctx, tx, downloadID)
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		return service.ReleaseModelDownloadQuotaReservation(ctx, tx, download.ID)
 	})
 }
 
-// checkLogicalDownloadConflict blocks a new source/revision when a historical
-// failed or soft-deleted record already owns storage for the same public model.
-// Ready and ongoing records are handled earlier and reused instead.
-func checkLogicalDownloadConflict(
-	c *gin.Context, txQ *query.Query,
-	name string, source model.ModelSource, category model.DownloadCategory, revision string,
-) error {
-	var conflict model.ModelDownload
-	db := txQ.ModelDownload.WithContext(c).Unscoped().UnderlyingDB()
-	err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("name = ? AND category = ? AND NOT (source = ? AND revision = ?)",
-			name, category, source, revision).
-		Order("id ASC").
-		First(&conflict).Error
-	if err == nil {
-		return bizerr.Conflict.ResourceStatusError.New(fmt.Sprintf(
-			"model already has storage at %s from %s revision %q; reuse or resolve that record before downloading another source or revision",
-			conflict.Path, conflict.Source, conflict.Revision,
-		))
+// finishDownloadSubmission preserves state changes observed while the Job
+// creation request was in flight and returns the current persisted response.
+func finishDownloadSubmission(ctx context.Context, db *gorm.DB, download *model.ModelDownload) (*model.ModelDownload, error) {
+	if err := db.WithContext(ctx).Model(&model.ModelDownload{}).
+		Where("id = ? AND status = ? AND job_name = ?", download.ID, model.ModelDownloadStatusPending, download.JobName).
+		Update("status", model.ModelDownloadStatusDownloading).Error; err != nil {
+		return nil, err
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return bizerr.Internal.DatabaseError.Wrap(err, "check logical download conflict")
+	var current model.ModelDownload
+	if err := db.WithContext(ctx).First(&current, download.ID).Error; err != nil {
+		return nil, err
 	}
-	return nil
+	return &current, nil
 }
 
-// restoreAndResetSoftDeletedDownload 恢复并重置软删除的下载记录
+func pauseDownloadAndReleaseQuota(ctx context.Context, db *gorm.DB, download *model.ModelDownload) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.ModelDownload{}).
+			Where("id = ? AND status = ? AND job_name = ?",
+				download.ID, model.ModelDownloadStatusDownloading, download.JobName).
+			Updates(map[string]any{
+				"status":  model.ModelDownloadStatusPaused,
+				"message": "Download paused by user",
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return bizerr.Conflict.ResourceStatusError.New("download state changed; only the current downloading task can be paused")
+		}
+		return service.ReleaseModelDownloadQuotaReservation(ctx, tx, download.ID)
+	})
+}
+
+// restoreAndResetSoftDeletedDownload reuses Ready records and prepares all
+// other restored records for a new submission while holding the row lock.
 func (mgr *ModelDownloadMgr) restoreAndResetSoftDeletedDownload(
 	c *gin.Context, txQ *query.Query,
 	name string, source model.ModelSource, category model.DownloadCategory, revision string, username string,
 ) (*model.ModelDownload, error) {
 	q := txQ.ModelDownload
 
-	softDeletedDownload, _ := q.WithContext(c).Unscoped().
+	softDeletedDownload, err := q.WithContext(c).Unscoped().
 		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where(q.Name.Eq(name), q.Source.Eq(string(source)),
 			q.Category.Eq(string(category)), q.Revision.Eq(revision),
 			q.DeletedAt.IsNotNull()).First()
 
-	if softDeletedDownload == nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
-
-	// 恢复软删除的记录
-	_, err := q.WithContext(c).Unscoped().
-		Where(q.ID.Eq(softDeletedDownload.ID)).
-		Update(q.DeletedAt, nil)
 	if err != nil {
-		return nil, fmt.Errorf("restore soft-deleted record failed: %w", err)
+		return nil, bizerr.Internal.DatabaseError.Wrap(err, "find soft-deleted download")
 	}
 
-	// 如果是失败状态，重置为待下载
-	if softDeletedDownload.Status == model.ModelDownloadStatusFailed {
-		newJobName := fmt.Sprintf("model-dl-%s-%s", username, uuid.New().String()[:8])
-		updates := map[string]any{
-			"status":   model.ModelDownloadStatusPending,
-			"message":  "",
-			"job_name": newJobName,
-		}
-		_, err := q.WithContext(c).Where(q.ID.Eq(softDeletedDownload.ID)).Updates(updates)
-		if err != nil {
-			return nil, fmt.Errorf("update soft-deleted record failed: %w", err)
+	updates := map[string]any{"deleted_at": nil}
+	if shouldSubmitRestoredDownload(softDeletedDownload) {
+		if err := mgr.requirePreviousDownloadStopped(c, softDeletedDownload); err != nil {
+			return nil, err
 		}
 		softDeletedDownload.Status = model.ModelDownloadStatusPending
-		softDeletedDownload.JobName = newJobName
+		softDeletedDownload.JobName = fmt.Sprintf("model-dl-%s-%s", username, uuid.New().String()[:8])
+		softDeletedDownload.Message = ""
+		updates["status"] = softDeletedDownload.Status
+		updates["job_name"] = softDeletedDownload.JobName
+		updates["message"] = softDeletedDownload.Message
 	}
-
+	if _, err := q.WithContext(c).Unscoped().Where(q.ID.Eq(softDeletedDownload.ID)).Updates(updates); err != nil {
+		return nil, bizerr.Internal.DatabaseError.Wrap(err, "restore soft-deleted download")
+	}
+	softDeletedDownload.DeletedAt = gorm.DeletedAt{}
 	return softDeletedDownload, nil
 }
 
@@ -484,10 +464,9 @@ func (mgr *ModelDownloadMgr) resetFailedDownload(
 
 // getOrCreateDownload 在事务中获取或创建下载任务
 func (mgr *ModelDownloadMgr) getOrCreateDownload(
-	c *gin.Context, req *CreateDownloadReq, token util.JWTMessage,
+	c *gin.Context, db *query.Query, req *CreateDownloadReq, token util.JWTMessage,
 	source model.ModelSource, category model.DownloadCategory, downloadPath, revision string,
 ) (*model.ModelDownload, bool, error) {
-	db := query.Use(query.GetDB())
 	var download *model.ModelDownload
 	var isNewDownload bool
 
@@ -498,7 +477,7 @@ func (mgr *ModelDownloadMgr) getOrCreateDownload(
 
 		// 1. 查找已完成或正在进行的下载
 		existing, err := mgr.findReadyOrOngoingDownload(
-			c, tx, req.Name, source, category, revision,
+			c, tx, req.Name, category, revision,
 		)
 		if err != nil {
 			return err
@@ -509,10 +488,6 @@ func (mgr *ModelDownloadMgr) getOrCreateDownload(
 			}
 			download, isNewDownload = existing, false
 			return nil
-		}
-
-		if err := checkLogicalDownloadConflict(c, tx, req.Name, source, category, revision); err != nil {
-			return err
 		}
 
 		// 2. 查找并恢复软删除的记录
@@ -579,8 +554,8 @@ func shouldSubmitRestoredDownload(download *model.ModelDownload) bool {
 	return download.Status != model.ModelDownloadStatusReady
 }
 
-// @Summary		创建模型下载任务
-// @Description	创建一个新的模型下载任务
+// @Summary		创建或复用模型/数据集下载任务
+// @Description	按 name + category 复用已有有效公共资源，响应可能返回不同的 source/revision 且不创建 Job；否则创建下载 Job 并异步处理源站错误。
 // @Tags			ModelDownload
 // @Accept			json
 // @Produce		json
@@ -589,53 +564,29 @@ func shouldSubmitRestoredDownload(download *model.ModelDownload) bool {
 // @Success		200		{object}	resputil.Response[ModelDownloadResp]
 // @Router			/v1/models/download [POST]
 func (mgr *ModelDownloadMgr) CreateDownload(c *gin.Context) {
-	var req CreateDownloadReq
+	req, source, category, valid := mgr.parseCreateDownloadRequest(c)
+	if !valid {
+		return
+	}
 	token := util.GetToken(c)
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		resputil.HandleError(c, bizerr.BadRequest.ParameterError.Wrap(err, "invalid request body"))
-		return
-	}
-
-	if !isValidModelName(req.Name) {
-		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("invalid model name format, expected: owner/model-name"))
-		return
-	}
-
-	// 设置默认来源
-	source := model.ModelSourceModelScope
-	if req.Source != "" {
-		source = model.ModelSource(req.Source)
-	}
-	if source != model.ModelSourceModelScope && source != model.ModelSourceHuggingFace {
-		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("source must be modelscope or huggingface"))
-		return
-	}
-	if len(req.Revision) > maxDownloadRevisionLength {
-		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("revision must not exceed 128 characters"))
-		return
-	}
-
-	// 设置分类
-	category := model.DownloadCategory(req.Category)
-	if !mgr.requireDownloadCapability(c, category) {
-		return
-	}
 
 	// 生成安全的路径名
 	safeName := sanitizeModelName(req.Name)
 
 	// 根据category自动确定下载路径: public/Models/ 或 public/Datasets/
-	var basePath string
-	if category == model.DownloadCategoryModel {
-		basePath = "public/Models"
-	} else {
-		basePath = "public/Datasets"
-	}
+	basePath := modelDownloadBasePath(category)
 	downloadPath := modelDownloadStoragePath(basePath, safeName)
+	use, err := reclaim.BeginDownloadUse(c.Request.Context(), downloadPath)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	defer use.Release()
 
 	// 在事务中获取或创建下载任务
-	download, isNewDownload, err := mgr.getOrCreateDownload(c, &req, token, source, category, downloadPath, req.Revision)
+	download, isNewDownload, err := mgr.getOrCreateDownload(
+		c, query.Use(query.GetDB()), &req, token, source, category, downloadPath, req.Revision,
+	)
 	if err != nil {
 		klog.Errorf("get or create download failed: %v", err)
 		resputil.HandleError(c, err)
@@ -649,30 +600,22 @@ func (mgr *ModelDownloadMgr) CreateDownload(c *gin.Context) {
 		if download.CreatorID != token.UserID {
 			resp.Relation = ModelDownloadRelationSubmitted
 		}
-		if download.Status == model.ModelDownloadStatusReady {
-			c.JSON(http.StatusOK, gin.H{
-				"code": resputil.OK,
-				"data": resp,
-				"msg":  fmt.Sprintf("该资源已下载完成，位置: %s", download.Path),
-			})
-		} else {
-			c.JSON(http.StatusOK, gin.H{
-				"code": resputil.OK,
-				"data": resp,
-				"msg":  "该资源正在下载中，已记录您的下载需求",
-			})
-		}
+		c.JSON(http.StatusOK, gin.H{
+			"code": resputil.OK,
+			"data": resp,
+			"msg":  reusedDownloadMessage(download, source, req.Revision),
+		})
 		return
 	}
 
 	// 提交 K8s Job
-	if err := mgr.submitDownloadJob(c, download, token.Username, req.Token); err != nil {
+	if err := mgr.submitDownloadJob(c, download, token.Username, req.Token, true); err != nil {
 		klog.Errorf("submit download job failed: %v", err)
 		updates := map[string]any{
 			"status":  model.ModelDownloadStatusFailed,
 			"message": fmt.Sprintf("submit job failed: %v", err),
 		}
-		if rollbackErr := updateDownloadAndReleaseQuota(c, download.ID, updates); rollbackErr != nil {
+		if rollbackErr := updateDownloadAndReleaseQuota(c, query.GetDB(), download, updates); rollbackErr != nil {
 			klog.Errorf("release failed download quota reservation: %v", rollbackErr)
 		}
 
@@ -680,110 +623,79 @@ func (mgr *ModelDownloadMgr) CreateDownload(c *gin.Context) {
 		return
 	}
 
-	// 更新状态为 Downloading
-	q := query.ModelDownload
-	_, _ = q.WithContext(c).Where(q.ID.Eq(download.ID)).Update(q.Status, model.ModelDownloadStatusDownloading)
+	download, err = finishDownloadSubmission(c, query.GetDB(), download)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "read submitted download state failed"))
+		return
+	}
 
 	resputil.Success(c, convertDownloadToResp(download, token))
 }
 
-// ListDownloads godoc
-//
-//	@Summary		获取模型下载任务列表
-//	@Description	下载记录对全平台用户可见。带 page 参数时返回分页结构(含状态汇总),否则返回全量数组(兼容旧客户端)
-//	@Tags			ModelDownload
-//	@Accept			json
-//	@Produce		json
-//	@Security		Bearer
-//	@Param			category	query		string	false	"过滤类别: model 或 dataset"
-//	@Param			page		query		int		false	"页码(从1开始);不传则返回全量数组"
-//	@Param			pageSize	query		int		false	"每页数量,默认20,最大100"
-//	@Param			status		query		string	false	"过滤状态: Pending/Downloading/Paused/Ready/Failed"
-//	@Param			search		query		string	false	"按名称模糊搜索"
-//	@Success		200	{object}	resputil.Response[ModelDownloadListResp]
-//	@Router			/v1/models/downloads [GET]
-//
-//nolint:gocyclo // Pagination, compatibility mode, filters, and permission enrichment share one endpoint contract.
-func (mgr *ModelDownloadMgr) ListDownloads(c *gin.Context) {
-	token := util.GetToken(c)
-
-	var req ListDownloadsReq
-	if err := c.ShouldBindQuery(&req); err != nil {
-		resputil.HandleError(c, bizerr.BadRequest.ParameterError.Wrap(err, "invalid request parameter"))
-		return
+func (mgr *ModelDownloadMgr) parseCreateDownloadRequest(
+	c *gin.Context,
+) (CreateDownloadReq, model.ModelSource, model.DownloadCategory, bool) {
+	var req CreateDownloadReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.Wrap(err, "invalid request body"))
+		return CreateDownloadReq{}, "", "", false
+	}
+	if !isValidModelName(req.Name) {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("invalid model name format, expected: owner/model-name"))
+		return CreateDownloadReq{}, "", "", false
 	}
 
-	q := query.ModelDownload
-	builder := q.WithContext(c).Preload(q.Creator)
-	if req.Category == CategoryModel || req.Category == CategoryDataset {
-		builder = builder.Where(q.Category.Eq(req.Category))
+	source := model.ModelSourceModelScope
+	if req.Source != "" {
+		source = model.ModelSource(req.Source)
+	}
+	if source != model.ModelSourceModelScope && source != model.ModelSourceHuggingFace {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("source must be modelscope or huggingface"))
+		return CreateDownloadReq{}, "", "", false
+	}
+	if len(req.Revision) > maxDownloadRevisionLength {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New("revision must not exceed 128 characters"))
+		return CreateDownloadReq{}, "", "", false
 	}
 
-	// 兼容模式(无 page 参数, 旧版 CLI/前端): 返回全量数组
-	if req.Page <= 0 {
-		downloads, err := builder.Order(q.CreatedAt.Desc()).Find()
-		if err != nil {
-			resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list downloads failed"))
-			return
+	category := model.DownloadCategory(req.Category)
+	if !mgr.requireDownloadCapability(c, category) {
+		return CreateDownloadReq{}, "", "", false
+	}
+	return req, source, category, true
+}
+
+func reusedDownloadMessage(
+	download *model.ModelDownload, requestedSource model.ModelSource, requestedRevision string,
+) string {
+	revisionNote := ""
+	if download.Revision != requestedRevision {
+		revisionNote = fmt.Sprintf(" The shared revision is %q.", download.Revision)
+	}
+	if download.Status == model.ModelDownloadStatusReady {
+		if download.Source == requestedSource {
+			return fmt.Sprintf("Resource is already available at: %s.%s", download.Path, revisionNote)
 		}
-		resp := make([]ModelDownloadResp, len(downloads))
-		for i, d := range downloads {
-			resp[i] = convertDownloadToResp(d, token)
-		}
-		if err := mgr.applyDownloadUserContext(c, downloads, resp, token); err != nil {
-			resputil.HandleError(c, err)
-			return
-		}
-		resputil.Success(c, resp)
-		return
+		return fmt.Sprintf(
+			"Resource is already available from %s at %s; reusing it instead of downloading from %s.%s",
+			download.Source, download.Path, requestedSource, revisionNote,
+		)
 	}
 
-	if req.Status != "" {
-		builder = builder.Where(q.Status.Eq(req.Status))
+	if download.Source == requestedSource {
+		return "Resource is already being downloaded; your request has been recorded." + revisionNote
 	}
-	if req.Search != "" {
-		builder = builder.Where(q.Name.Like("%" + req.Search + "%"))
-	}
-
-	const maxPageSize = 100
-	if req.PageSize <= 0 {
-		req.PageSize = 20
-	}
-	if req.PageSize > maxPageSize {
-		req.PageSize = maxPageSize
-	}
-
-	// 按更新时间倒序:刚重试/正在下载的任务排在最前
-	downloads, total, err := builder.Order(q.UpdatedAt.Desc()).FindByPage((req.Page-1)*req.PageSize, req.PageSize)
-	if err != nil {
-		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list downloads failed"))
-		return
-	}
-
-	// 状态汇总只按 category 过滤,反映整体情况而不受搜索/状态筛选影响
-	summary, err := mgr.downloadStatusSummary(c, req.Category)
-	if err != nil {
-		klog.Warningf("count download status summary failed: %v", err)
-		summary = map[string]int64{}
-	}
-
-	items := make([]ModelDownloadResp, len(downloads))
-	for i, d := range downloads {
-		items[i] = convertDownloadToResp(d, token)
-	}
-	if err := mgr.applyDownloadUserContext(c, downloads, items, token); err != nil {
-		resputil.HandleError(c, err)
-		return
-	}
-
-	resputil.Success(c, ModelDownloadListResp{Total: total, Items: items, Summary: summary})
+	return fmt.Sprintf(
+		"Resource is already being downloaded from %s; reusing that download instead of starting one from %s.%s",
+		download.Source, requestedSource, revisionNote,
+	)
 }
 
 // downloadStatusSummary returns record counts grouped by status, optionally
 // scoped to a category.
-func (mgr *ModelDownloadMgr) downloadStatusSummary(c *gin.Context, category string) (map[string]int64, error) {
-	q := query.ModelDownload
-	builder := q.WithContext(c)
+func downloadStatusSummary(ctx context.Context, conn *query.Query, category string) (map[string]int64, error) {
+	q := conn.ModelDownload
+	builder := q.WithContext(ctx)
 	if category == CategoryModel || category == CategoryDataset {
 		builder = builder.Where(q.Category.Eq(category))
 	}
@@ -806,7 +718,7 @@ func (mgr *ModelDownloadMgr) downloadStatusSummary(c *gin.Context, category stri
 // GetDownload godoc
 //
 //	@Summary		获取单个模型下载任务详情
-//	@Description	根据 ID 获取模型下载任务详情
+//	@Description	根据 ID 获取模型下载任务详情，已完成任务包含实际关联资源的 resourceId（资源存在时）
 //	@Tags			ModelDownload
 //	@Accept			json
 //	@Produce		json
@@ -837,13 +749,40 @@ func (mgr *ModelDownloadMgr) GetDownload(c *gin.Context) {
 
 	resp := convertDownloadToResp(download, token)
 	responses := []ModelDownloadResp{resp}
-	if err := mgr.applyDownloadUserContext(c, []*model.ModelDownload{download}, responses, token); err != nil {
+	if err := applyDownloadUserContext(c.Request.Context(), query.Q, responses, token); err != nil {
 		resputil.HandleError(c, err)
 		return
 	}
 	resp = responses[0]
+	resp.ResourceID, err = mgr.findDownloadResourceID(c, query.Q, download)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "get linked download resource failed"))
+		return
+	}
 
 	resputil.Success(c, resp)
+}
+
+// findDownloadResourceID uses the same storage-path/type identity as resource
+// publication. Resolving it on read also covers existing downloads and avoids
+// returning a stale link after the resource is deleted or renamed.
+func (mgr *ModelDownloadMgr) findDownloadResourceID(
+	ctx context.Context, db *query.Query, download *model.ModelDownload,
+) (*uint, error) {
+	if download.Status != model.ModelDownloadStatusReady || download.Path == "" {
+		return nil, nil
+	}
+	q := db.Dataset
+	linkedDataset, err := q.WithContext(ctx).Select(q.ID).
+		Where(q.URL.Eq(mgr.convertToPhysicalPath(download.Path)), q.Type.Eq(string(download.Category))).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &linkedDataset.ID, nil
 }
 
 // requireManagePermission allows only the creator or a platform administrator
@@ -902,6 +841,12 @@ func (mgr *ModelDownloadMgr) RetryDownload(c *gin.Context) {
 	if !mgr.requireDownloadCapability(c, existingDownload.Category) {
 		return
 	}
+	use, err := reclaim.BeginDownloadUse(c.Request.Context(), existingDownload.Path)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	defer use.Release()
 
 	download, err := mgr.prepareRetryDownload(c, req.ID, token, action.Revision)
 
@@ -911,22 +856,25 @@ func (mgr *ModelDownloadMgr) RetryDownload(c *gin.Context) {
 		return
 	}
 	// 事务成功后提交 Job
-	if err := mgr.submitDownloadJob(c, download, token.Username, action.Token); err != nil {
+	if err := mgr.submitDownloadJob(c, download, token.Username, action.Token, true); err != nil {
 		klog.Errorf("submit download job failed: %v", err)
 		// 回滚状态
 		updates := map[string]any{
 			"status":  model.ModelDownloadStatusFailed,
 			"message": fmt.Sprintf("submit job failed: %v", err),
 		}
-		if rollbackErr := updateDownloadAndReleaseQuota(c, download.ID, updates); rollbackErr != nil {
+		if rollbackErr := updateDownloadAndReleaseQuota(c, query.GetDB(), download, updates); rollbackErr != nil {
 			klog.Errorf("release failed retry quota reservation: %v", rollbackErr)
 		}
 		resputil.HandleError(c, bizerr.Internal.K8sServiceError.Wrap(err, "submit download job failed"))
 		return
 	}
 
-	download.Status = model.ModelDownloadStatusDownloading
-	download.Message = ""
+	download, err = finishDownloadSubmission(c, query.GetDB(), download)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "read retried download state failed"))
+		return
+	}
 
 	resputil.Success(c, convertDownloadToResp(download, token))
 }
@@ -953,6 +901,14 @@ func (mgr *ModelDownloadMgr) prepareRetryDownload(
 	var download *model.ModelDownload
 	err := db.Transaction(func(tx *query.Query) error {
 		txQ := tx.ModelDownload
+		identity, err := txQ.WithContext(c).Where(txQ.ID.Eq(downloadID)).First()
+		if err != nil {
+			return bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found")
+		}
+		if err := lockModelDownloadIdentity(c, tx, identity.Name, identity.Category); err != nil {
+			return err
+		}
+
 		d, err := txQ.WithContext(c).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where(txQ.ID.Eq(downloadID)).
@@ -964,6 +920,9 @@ func (mgr *ModelDownloadMgr) prepareRetryDownload(
 			return bizerr.Conflict.ResourceStatusError.New(
 				fmt.Sprintf("only failed downloads can be retried, current status: %s", d.Status),
 			)
+		}
+		if err := checkLogicalDownloadConflict(c, tx, d); err != nil {
+			return err
 		}
 		if err := checkRetryRevisionConflict(c, tx, d, revision); err != nil {
 			return err
@@ -980,7 +939,7 @@ func (mgr *ModelDownloadMgr) prepareRetryDownload(
 
 		newJobName := fmt.Sprintf("model-dl-%s-%s", token.Username, uuid.New().String()[:8])
 		updates := map[string]any{
-			"status": model.ModelDownloadStatusDownloading, "message": "", "job_name": newJobName,
+			"status": model.ModelDownloadStatusPending, "message": "", "job_name": newJobName,
 		}
 		if revision != nil {
 			updates["revision"] = *revision
@@ -989,7 +948,7 @@ func (mgr *ModelDownloadMgr) prepareRetryDownload(
 			return retryUpdateError(err)
 		}
 
-		d.Status, d.JobName, d.Message = model.ModelDownloadStatusDownloading, newJobName, ""
+		d.Status, d.JobName, d.Message = model.ModelDownloadStatusPending, newJobName, ""
 		if revision != nil {
 			d.Revision = *revision
 		}
@@ -997,6 +956,31 @@ func (mgr *ModelDownloadMgr) prepareRetryDownload(
 		return nil
 	})
 	return download, err
+}
+
+func checkLogicalDownloadConflict(
+	c *gin.Context, txQ *query.Query, download *model.ModelDownload,
+) error {
+	q := txQ.ModelDownload
+	conflict, err := q.WithContext(c).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where(q.ID.Neq(download.ID), q.Name.Eq(download.Name),
+			q.Category.Eq(string(download.Category)), q.Status.In(
+				string(model.ModelDownloadStatusReady),
+				string(model.ModelDownloadStatusPending),
+				string(model.ModelDownloadStatusDownloading),
+				string(model.ModelDownloadStatusPaused),
+			)).
+		First()
+	if err == nil && conflict != nil {
+		return bizerr.Conflict.ResourceStatusError.New(
+			"another active or ready download already uses this model or dataset; reuse it instead of starting this record",
+		)
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return bizerr.Internal.DatabaseError.Wrap(err, "check logical download conflict")
+	}
+	return nil
 }
 
 func checkRetryRevisionConflict(
@@ -1119,24 +1103,26 @@ func (mgr *ModelDownloadMgr) PauseDownload(c *gin.Context) {
 		return
 	}
 
-	// Pausing is implemented by deleting the Job. Persist logs before removal.
+	// Persist the user's pause intent before deleting the Job. Kubernetes deletion
+	// is asynchronous, so the reconciler must be able to observe Paused before it
+	// handles the Job deletion event.
 	mgr.captureJobLogsToRecord(c, download)
-	if err := mgr.deleteDownloadJob(c, download.JobName); err != nil {
-		resputil.HandleError(c, err)
-		return
-	}
-
-	updates := map[string]any{
-		"status":  model.ModelDownloadStatusPaused,
-		"message": "Download paused by user",
-	}
-	if err := updateDownloadAndReleaseQuota(c, download.ID, updates); err != nil {
+	if err := pauseDownloadAndReleaseQuota(c, query.GetDB(), download); err != nil {
+		if errors.Is(err, bizerr.Conflict.Base) {
+			resputil.HandleError(c, err)
+			return
+		}
 		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "update paused download failed"))
 		return
 	}
 
 	download.Status = model.ModelDownloadStatusPaused
 	download.Message = "Download paused by user"
+	if err := mgr.deleteDownloadJob(c, download.JobName); err != nil {
+		// Paused is the durable desired state. Keep it instead of rolling back to
+		// Downloading; the reconciler will retry the idempotent Job cleanup.
+		klog.Warningf("download %d was paused but Job %q cleanup failed: %v", download.ID, download.JobName, err)
+	}
 
 	resputil.Success(c, convertDownloadToResp(download, token))
 }
@@ -1178,99 +1164,131 @@ func (mgr *ModelDownloadMgr) ResumeDownload(c *gin.Context) {
 		return
 	}
 
-	db := query.Use(query.GetDB())
-	err = db.Transaction(func(tx *query.Query) error {
-		txQ := tx.ModelDownload
-		locked, lockErr := txQ.WithContext(c).
-			Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where(txQ.ID.Eq(download.ID)).
-			First()
-		if lockErr != nil {
-			return lockErr
-		}
-		if locked.Status != model.ModelDownloadStatusPaused {
-			return bizerr.Conflict.ResourceStatusError.New("only paused tasks can be resumed")
-		}
-		if limitErr := mgr.quotaService.Reserve(
-			c, tx.ModelDownload.WithContext(c).UnderlyingDB(), token.UserID,
-			locked.ID, model.ModelDownloadSubmissionResume,
-		); limitErr != nil {
-			return limitErr
-		}
-
-		newJobName := fmt.Sprintf("model-dl-%s-%s", token.Username, uuid.New().String()[:8])
-		if _, updateErr := txQ.WithContext(c).Where(txQ.ID.Eq(locked.ID)).Updates(map[string]any{
-			"status":   model.ModelDownloadStatusDownloading,
-			"message":  "",
-			"job_name": newJobName,
-		}); updateErr != nil {
-			return updateErr
-		}
-		locked.Status = model.ModelDownloadStatusDownloading
-		locked.JobName = newJobName
-		locked.Message = ""
-		download = locked
-		return nil
-	})
+	use, err := reclaim.BeginDownloadUse(c.Request.Context(), download.Path)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	defer use.Release()
+	download, err = mgr.prepareResumeDownload(c, query.Use(query.GetDB()), download.ID, token)
 	if err != nil {
 		resputil.HandleError(c, err)
 		return
 	}
 
 	// 提交新 Job (会从已下载的部分继续)
-	if err := mgr.submitDownloadJob(c, download, token.Username, action.Token); err != nil {
+	if err := mgr.submitDownloadJob(c, download, token.Username, action.Token, false); err != nil {
 		klog.Errorf("submit download job failed: %v", err)
 		// 回滚状态
 		rollbackUpdates := map[string]any{
 			"status":  model.ModelDownloadStatusPaused,
 			"message": fmt.Sprintf("resume failed: %v", err),
 		}
-		if rollbackErr := updateDownloadAndReleaseQuota(c, download.ID, rollbackUpdates); rollbackErr != nil {
+		if rollbackErr := updateDownloadAndReleaseQuota(c, query.GetDB(), download, rollbackUpdates); rollbackErr != nil {
 			klog.Errorf("release failed resume quota reservation: %v", rollbackErr)
 		}
 		resputil.HandleError(c, bizerr.Internal.K8sServiceError.Wrap(err, "submit download job failed"))
 		return
 	}
 
-	download.Status = model.ModelDownloadStatusDownloading
-	download.Message = ""
+	download, err = finishDownloadSubmission(c, query.GetDB(), download)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "read resumed download state failed"))
+		return
+	}
 
 	resputil.Success(c, convertDownloadToResp(download, token))
 }
 
-// ListAllDownloads godoc
-//
-//	@Summary		管理员获取所有模型下载任务
-//	@Description	管理员查看所有用户的模型下载任务
-//	@Tags			ModelDownload
-//	@Accept			json
-//	@Produce		json
-//	@Security		Bearer
-//	@Success		200	{object}	resputil.Response[[]ModelDownloadResp]
-//	@Router			/v1/admin/models/downloads [GET]
-func (mgr *ModelDownloadMgr) ListAllDownloads(c *gin.Context) {
-	token := util.GetToken(c)
-	q := query.ModelDownload
+// prepareResumeDownload serializes resume with create and retry for the same
+// logical resource before reserving quota or changing the paused record.
+func (mgr *ModelDownloadMgr) prepareResumeDownload(
+	c *gin.Context, db *query.Query, downloadID uint, token util.JWTMessage,
+) (*model.ModelDownload, error) {
+	var download *model.ModelDownload
+	err := db.Transaction(func(tx *query.Query) error {
+		txQ := tx.ModelDownload
+		identity, err := txQ.WithContext(c).Where(txQ.ID.Eq(downloadID)).First()
+		if err != nil {
+			return bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found")
+		}
+		if err := lockModelDownloadIdentity(c, tx, identity.Name, identity.Category); err != nil {
+			return err
+		}
 
-	downloads, err := q.WithContext(c).
-		Preload(q.Creator).
-		Order(q.CreatedAt.Desc()).
-		Find()
+		locked, err := txQ.WithContext(c).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(txQ.ID.Eq(downloadID)).
+			First()
+		if err != nil {
+			return bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found")
+		}
+		if locked.Status != model.ModelDownloadStatusPaused {
+			return bizerr.Conflict.ResourceStatusError.New("only paused tasks can be resumed")
+		}
+		if err := checkLogicalDownloadConflict(c, tx, locked); err != nil {
+			return err
+		}
+		if err := mgr.requirePreviousDownloadStopped(c, locked); err != nil {
+			return err
+		}
+		if err := mgr.quotaService.Reserve(
+			c, txQ.WithContext(c).UnderlyingDB(), token.UserID,
+			locked.ID, model.ModelDownloadSubmissionResume,
+		); err != nil {
+			return err
+		}
+
+		newJobName := fmt.Sprintf("model-dl-%s-%s", token.Username, uuid.New().String()[:8])
+		if _, err := txQ.WithContext(c).Where(txQ.ID.Eq(locked.ID)).Updates(map[string]any{
+			"status":   model.ModelDownloadStatusPending,
+			"message":  "",
+			"job_name": newJobName,
+		}); err != nil {
+			return bizerr.Internal.DatabaseError.Wrap(err, "update resumed download")
+		}
+		locked.Status = model.ModelDownloadStatusPending
+		locked.JobName = newJobName
+		locked.Message = ""
+		download = locked
+		return nil
+	})
+	return download, err
+}
+
+// Wait for the old downloader before starting a new writer in the same
+// directory. A failed attempt may retain a finished Job for diagnostics.
+func (mgr *ModelDownloadMgr) requirePreviousDownloadStopped(ctx context.Context, download *model.ModelDownload) error {
+	jobName := download.JobName
+	if jobName == "" {
+		return nil
+	}
+	const stoppingMessage = "previous download is still stopping; retry shortly"
+	job, err := mgr.crClient.BatchV1().Jobs(mgr.namespace).Get(ctx, jobName, metav1.GetOptions{})
+	if err == nil {
+		finished := slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
+			return condition.Status == corev1.ConditionTrue &&
+				(condition.Type == batchv1.JobFailed || condition.Type == batchv1.JobComplete)
+		})
+		if download.Status != model.ModelDownloadStatusFailed || !finished {
+			return bizerr.Conflict.ResourceStatusError.New(stoppingMessage)
+		}
+	} else if !k8serrors.IsNotFound(err) {
+		return bizerr.Internal.K8sServiceError.Wrap(err, "check previous download Job")
+	}
+	pods, err := mgr.crClient.CoreV1().Pods(mgr.namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "job-name=" + jobName,
+	})
 	if err != nil {
-		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list downloads failed"))
-		return
+		return bizerr.Internal.K8sServiceError.Wrap(err, "check previous download Pods")
 	}
-
-	resp := make([]ModelDownloadResp, len(downloads))
-	for i, d := range downloads {
-		resp[i] = convertDownloadToResp(d, token)
+	for i := range pods.Items {
+		phase := pods.Items[i].Status.Phase
+		if phase != corev1.PodSucceeded && phase != corev1.PodFailed {
+			return bizerr.Conflict.ResourceStatusError.New(stoppingMessage)
+		}
 	}
-	if err := mgr.applyDownloadUserContext(c, downloads, resp, token); err != nil {
-		resputil.HandleError(c, err)
-		return
-	}
-
-	resputil.Success(c, resp)
+	return nil
 }
 
 // AdminDeleteDownload godoc
@@ -1327,7 +1345,12 @@ const (
 	modelScopeHubVersion        = "0.1.7"
 )
 
-func (mgr *ModelDownloadMgr) submitDownloadJob(c *gin.Context, download *model.ModelDownload, username, accessToken string) error {
+func (mgr *ModelDownloadMgr) submitDownloadJob(
+	c *gin.Context, download *model.ModelDownload, username, accessToken string, clearOutput bool,
+) error {
+	if err := validateDownloadStoragePath(download); err != nil {
+		return err
+	}
 	podAnnotations, err := service.ModelDownloadPodBandwidthAnnotations(
 		c.Request.Context(), mgr.configService, mgr.crClient,
 	)
@@ -1338,7 +1361,7 @@ func (mgr *ModelDownloadMgr) submitDownloadJob(c *gin.Context, download *model.M
 	subPath := filepath.Dir(physicalPath)
 	modelDirName := filepath.Base(physicalPath)
 
-	downloadCmd := mgr.buildDownloadCommand(download, modelDirName)
+	downloadCmd := mgr.buildDownloadCommand(download, modelDirName, clearOutput)
 	memRequest, memLimit := mgr.memoryForModel(download.Name)
 	backoffLimit := downloadJobBackoffLimit
 
@@ -1373,7 +1396,7 @@ func (mgr *ModelDownloadMgr) submitDownloadJob(c *gin.Context, download *model.M
 							Image:   mgr.getDownloadImage(download.Source),
 							Command: []string{"/bin/bash", "-c"},
 							Args:    []string{downloadCmd},
-							Env:     downloadTokenEnv(download.Source, accessToken),
+							Env:     downloadJobEnv(download.Source, accessToken),
 							Resources: corev1.ResourceRequirements{
 								Requests: corev1.ResourceList{
 									corev1.ResourceCPU:    resource.MustParse("1"),
@@ -1406,6 +1429,13 @@ func (mgr *ModelDownloadMgr) submitDownloadJob(c *gin.Context, download *model.M
 				},
 			},
 		},
+	}
+
+	// Invalidate history before a fresh Job can remove its backing files.
+	if clearOutput {
+		if err := invalidateSoftDeletedDownloadsForCleanup(c, query.GetDB(), download); err != nil {
+			return err
+		}
 	}
 
 	// 提交 Job 到集群
@@ -1441,6 +1471,22 @@ func downloadTokenEnv(source model.ModelSource, accessToken string) []corev1.Env
 	default:
 		return nil
 	}
+}
+
+// downloadJobEnv reuses the administrator-configured cluster egress proxy for
+// Hugging Face downloads. Hub file responses can redirect to separate hf.co
+// CDN hosts even when HF_ENDPOINT points at a mirror.
+func downloadJobEnv(source model.ModelSource, accessToken string) []corev1.EnvVar {
+	env := downloadTokenEnv(source, accessToken)
+	if source != model.ModelSourceHuggingFace {
+		return env
+	}
+
+	cfg := config.GetConfig()
+	proxy := cfg.Registry.BuildTools.ProxyConfig
+	return append(env, huggingFaceDownloadEnv(
+		cfg.HuggingFaceDownloadEndpoint(), proxy.HTTPSProxy, proxy.HTTPProxy, proxy.NoProxy,
+	)...)
 }
 
 // Parameter-count thresholds (in billions) used to size download job memory.
@@ -1492,12 +1538,16 @@ func (mgr *ModelDownloadMgr) getDownloadImage(_ model.ModelSource) string {
 	return defaultModelDownloaderImage
 }
 
-func (mgr *ModelDownloadMgr) buildDownloadCommand(download *model.ModelDownload, modelDirName string) string {
+func (mgr *ModelDownloadMgr) buildDownloadCommand(
+	download *model.ModelDownload, modelDirName string, clearOutput bool,
+) string {
 	var installCmd, preflightCmd, downloadCommand, totalProbeCmd, metadataCmd string
-	huggingFaceEndpoint := config.GetConfig().HuggingFaceDownloadEndpoint()
-	disableXetCmd := ""
-	if shouldDisableHuggingFaceXet(download.Source, huggingFaceEndpoint) {
-		disableXetCmd = "export HF_HUB_DISABLE_XET=1"
+	prepareOutputCmd := `mkdir -p "$OUT_DIR"`
+	if clearOutput {
+		prepareOutputCmd = `# Historical Ready records were invalidated before this cleanup Job was submitted.
+# Remove leftovers from a failed attempt so files from different sources cannot be mixed.
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"`
 	}
 	if download.Source == model.ModelSourceHuggingFace {
 		// The official downloader image pins the Hub client version because the mirror
@@ -1544,17 +1594,32 @@ PY`,
 		downloadCommand = fmt.Sprintf(`
 python - << 'PY'
 import os
-from huggingface_hub import snapshot_download
+import httpx
+from huggingface_hub import set_client_factory, snapshot_download
+
+%s
 
 repo_id = %q
 revision = %q
 repo_type = %q
+
+# huggingface_hub 1.x uses a custom httpx transport. Configure its supported
+# client factory explicitly so restricted clusters reliably use their egress
+# proxy for redirected CDN downloads while keeping TLS verification enabled.
+# trust_env also preserves the administrator's NO_PROXY bypass list.
+proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+if proxy:
+    print("[NETWORK] using configured egress proxy", flush=True)
 
 # Some mirrors return an absolute rel="next" Link URL pointing to huggingface.co.
 # Rewrite those next-page requests so pagination stays on the configured mirror
 # for repositories containing more than 1,000 entries.
 mirror = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 upstream = "https://huggingface.co"
+if proxy or mirror != upstream:
+    set_client_factory(
+        lambda: HuggingFaceMetadataClient(follow_redirects=True, trust_env=True)
+    )
 if mirror != upstream:
     try:
         from huggingface_hub.utils import _pagination
@@ -1584,7 +1649,7 @@ if revision:
 
 snapshot_download(**kwargs)
 PY
-`, download.Name, download.Revision, repoType)
+`, huggingFaceHTTPClientScript, download.Name, download.Revision, repoType)
 
 		// Best-effort total-size probe so the UI can render a real progress bar.
 		// Runs inside `|| true` so a probe failure never fails the download job.
@@ -1867,12 +1932,10 @@ trap "kill $MONITOR_PID 2>/dev/null || true" EXIT
 
 	return fmt.Sprintf(`
 set -euo pipefail
-export HF_ENDPOINT=%q
-%s
 export MODELSCOPE_ENDPOINT=%q
 OUT_DIR="/data/%s"
 export OUT_DIR
-mkdir -p "$OUT_DIR"
+%s
 echo "Downloading model: %s from %s to $OUT_DIR"
 
 # Surface the failing step clearly so the controller can classify the reason.
@@ -1923,10 +1986,9 @@ else
     echo "[RESULT] size_bytes=$SIZE"
 fi
 `,
-		huggingFaceEndpoint,
-		disableXetCmd,
 		config.GetConfig().ModelScopeDownloadEndpoint(),
 		modelDirName,
+		prepareOutputCmd,
 		download.Name,
 		download.Source,
 		installCmd,
@@ -1939,16 +2001,11 @@ fi
 	)
 }
 
-func shouldDisableHuggingFaceXet(source model.ModelSource, endpoint string) bool {
-	return source == model.ModelSourceHuggingFace &&
-		strings.TrimRight(strings.TrimSpace(endpoint), "/") != "https://huggingface.co"
-}
-
 // convertToPhysicalPath 将前端路径转换为物理存储路径
 func (mgr *ModelDownloadMgr) convertToPhysicalPath(frontendPath string) string {
 	// public -> sugon-gpu-incoming
-	if strings.HasPrefix(frontendPath, "public/") || frontendPath == "public" {
-		return strings.Replace(frontendPath, "public", config.GetConfig().Storage.Prefix.Public, 1)
+	if strings.HasPrefix(frontendPath, model.PublicPath+"/") || frontendPath == model.PublicPath {
+		return strings.Replace(frontendPath, model.PublicPath, config.GetConfig().Storage.Prefix.Public, 1)
 	}
 	// user -> sugon-gpu-home-lab (if needed in future)
 	if strings.HasPrefix(frontendPath, "user/") || frontendPath == "user" {
@@ -1958,7 +2015,17 @@ func (mgr *ModelDownloadMgr) convertToPhysicalPath(frontendPath string) string {
 }
 
 func isValidModelName(name string) bool {
-	// 验证格式: owner/model-name
+	segments := strings.Split(name, "/")
+	if len(segments) != 2 {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+
+	// Validate format: owner/model-name.
 	pattern := `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
 	matched, _ := regexp.MatchString(pattern, name)
 	return matched
@@ -1975,6 +2042,36 @@ func modelDownloadStoragePath(basePath, safeName string) string {
 	return filepath.Join(basePath, safeName)
 }
 
+func modelDownloadBasePath(category model.DownloadCategory) string {
+	switch category {
+	case model.DownloadCategoryModel:
+		return modelDownloadModelsBasePath
+	case model.DownloadCategoryDataset:
+		return modelDownloadDatasetsBasePath
+	default:
+		return ""
+	}
+}
+
+func validateDownloadStoragePath(download *model.ModelDownload) error {
+	if download == nil || !isValidModelName(download.Name) {
+		return bizerr.Internal.ServiceError.New("unsafe model download storage path")
+	}
+
+	basePath := modelDownloadBasePath(download.Category)
+	if basePath == "" {
+		return bizerr.Internal.ServiceError.New("unsafe model download storage path")
+	}
+	expectedPath := filepath.Clean(modelDownloadStoragePath(basePath, download.Name))
+	actualPath := filepath.Clean(download.Path)
+	relativePath, err := filepath.Rel(expectedPath, actualPath)
+	if err != nil || filepath.IsAbs(relativePath) || relativePath == ".." ||
+		strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+		return bizerr.Internal.ServiceError.New("unsafe model download storage path")
+	}
+	return nil
+}
+
 func convertDownloadToResp(d *model.ModelDownload, token util.JWTMessage) ModelDownloadResp {
 	username := d.Creator.Name
 	nickname := d.Creator.Nickname
@@ -1987,10 +2084,7 @@ func convertDownloadToResp(d *model.ModelDownload, token util.JWTMessage) ModelD
 		nickname = username
 	}
 
-	relation := ModelDownloadRelationNone
-	if d.CreatorID == token.UserID {
-		relation = ModelDownloadRelationCreator
-	}
+	relation := downloadRelation(d.CreatorID, token.UserID, false)
 
 	return ModelDownloadResp{
 		ID:              d.ID,
@@ -2016,7 +2110,7 @@ func convertDownloadToResp(d *model.ModelDownload, token util.JWTMessage) ModelD
 		UserInfo:        model.UserInfo{Username: username, Nickname: nickname},
 		CanManage:       d.CreatorID == token.UserID || token.RolePlatform == model.RoleAdmin,
 		CanDelete:       canDeleteDownload(token),
-		CanViewLogs:     d.CreatorID == token.UserID || token.RolePlatform == model.RoleAdmin,
+		CanViewLogs:     canViewDownloadLogs(token.RolePlatform == model.RoleAdmin, relation),
 		SourceURL:       sourceURLForDownload(d),
 		DisplayName:     d.DisplayName,
 		License:         d.License,
@@ -2111,7 +2205,8 @@ func (mgr *ModelDownloadMgr) captureJobLogsToRecord(c *gin.Context, download *mo
 
 	now := time.Now()
 	q := query.ModelDownload
-	if _, err := q.WithContext(c).Where(q.ID.Eq(download.ID)).Updates(map[string]any{
+	if _, err := q.WithContext(c).Where(q.ID.Eq(download.ID), q.Status.Eq(string(download.Status)),
+		q.JobName.Eq(download.JobName)).Updates(map[string]any{
 		"logs":          truncateDownloadLogTail(string(raw), maxStoredDownloadLogBytes),
 		"logs_saved_at": now,
 	}); err != nil {
@@ -2177,20 +2272,26 @@ func (mgr *ModelDownloadMgr) GetDownloadLogs(c *gin.Context) {
 	}
 
 	token := util.GetToken(c)
-	canViewLogs, err := mgr.canViewDownloadLogs(c, req.ID, token)
-	if err != nil {
-		resputil.HandleError(c, err)
-		return
-	}
-	if !canViewLogs {
-		resputil.HandleError(c, bizerr.Forbidden.PermissionDenied.New("you do not have permission to view this download log"))
-		return
-	}
-
 	q := query.ModelDownload
-	download, err := q.WithContext(c).
-		Where(q.ID.Eq(req.ID)).
-		First()
+	download, err := q.WithContext(c).Select(q.CreatorID).Where(q.ID.Eq(req.ID)).First()
+	if err != nil {
+		resputil.HandleError(c, bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found"))
+		return
+	}
+	if !canViewDownloadLogs(token.RolePlatform == model.RoleAdmin, downloadRelation(download.CreatorID, token.UserID, false)) {
+		requests := query.UserModelDownload
+		count, requestErr := downloadRequestsByUser(c, query.Q, token.UserID).
+			Where(requests.ModelDownloadID.Eq(req.ID)).Count()
+		if requestErr != nil {
+			resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(requestErr, "check download log permission failed"))
+			return
+		}
+		if !canViewDownloadLogs(token.RolePlatform == model.RoleAdmin, downloadRelation(download.CreatorID, token.UserID, count > 0)) {
+			resputil.HandleError(c, bizerr.Forbidden.PermissionDenied.New("you do not have permission to view this download log"))
+			return
+		}
+	}
+	download, err = readDownloadLogRecord(c, req.ID)
 	if err != nil {
 		resputil.HandleError(c, bizerr.NotFound.DataBaseNotFound.Wrap(err, "download not found"))
 		return
@@ -2201,4 +2302,258 @@ func (mgr *ModelDownloadMgr) GetDownloadLogs(c *gin.Context) {
 		return
 	}
 	resputil.Success(c, download.Logs)
+}
+
+type modelDownloadPageQuery struct {
+	Page           int    `form:"page,default=1"`
+	PageSize       int    `form:"page_size,default=10" binding:"min=1,max=200"`
+	Search         string `form:"search"`
+	Sort           string `form:"sort"`
+	Category       string `form:"category"`
+	IncludeSummary bool   `form:"-"`
+}
+
+var modelDownloadSortFields = map[string]string{
+	"id":        "model_downloads.id",
+	"name":      "model_downloads.name",
+	"category":  "model_downloads.category",
+	"status":    "model_downloads.status",
+	"sizeBytes": "model_downloads.size_bytes",
+	"createdAt": "model_downloads.created_at",
+	"updatedAt": "model_downloads.updated_at",
+}
+
+var modelDownloadStatuses = map[string]struct{}{
+	string(model.ModelDownloadStatusPending):     {},
+	string(model.ModelDownloadStatusDownloading): {},
+	string(model.ModelDownloadStatusPaused):      {},
+	string(model.ModelDownloadStatusReady):       {},
+	string(model.ModelDownloadStatusFailed):      {},
+}
+
+func bindLegacyDownloadPage(c *gin.Context, request *modelDownloadPageQuery) error {
+	const legacyMaxPageSize = 100
+	var legacy struct {
+		Page     int `form:"page"`
+		PageSize int `form:"pageSize"`
+	}
+	if err := c.ShouldBindQuery(&legacy); err != nil {
+		return bizerr.BadRequest.ParameterError.Wrap(err, "invalid pageSize")
+	}
+	request.PageSize = legacy.PageSize
+	if request.PageSize <= 0 {
+		request.PageSize = 20
+	}
+	if request.PageSize > legacyMaxPageSize {
+		request.PageSize = legacyMaxPageSize
+	}
+	request.Page = legacy.Page
+	if request.Category != CategoryModel && request.Category != CategoryDataset {
+		request.Category = ""
+	}
+	return nil
+}
+
+func bindModelDownloadPageQuery(c *gin.Context) (modelDownloadPageQuery, []string, error) {
+	const (
+		maxPageSize = 200
+		legacySort  = "-createdAt"
+	)
+	request := modelDownloadPageQuery{IncludeSummary: true}
+	if err := c.ShouldBindQuery(&request); err != nil {
+		return modelDownloadPageQuery{}, nil, bizerr.BadRequest.ParameterError.Wrap(
+			err,
+			"invalid model download list query",
+		)
+	}
+	values := c.Request.URL.Query()
+	var err error
+	if !values.Has("page_size") {
+		if err := bindLegacyDownloadPage(c, &request); err != nil {
+			return modelDownloadPageQuery{}, nil, err
+		}
+		if request.Page <= 0 {
+			request.Page = 0
+			request.Search = ""
+			request.Sort = legacySort
+			return request, nil, nil
+		}
+	} else {
+		request.PageSize, err = pagination.PageSizeAlias(values, request.PageSize, "pageSize", maxPageSize)
+		if err != nil {
+			return modelDownloadPageQuery{}, nil, err
+		}
+		if values.Has("include_summary") {
+			request.IncludeSummary, err = strconv.ParseBool(values.Get("include_summary"))
+			if err != nil {
+				return modelDownloadPageQuery{}, nil, bizerr.BadRequest.ParameterError.Wrap(err, "invalid include_summary")
+			}
+		}
+	}
+	request.Search, err = pagination.NormalizePageQuery(request.Search, request.Page, request.PageSize)
+	if err != nil {
+		return modelDownloadPageQuery{}, nil, err
+	}
+	switch request.Category {
+	case "", CategoryModel, CategoryDataset:
+	default:
+		return modelDownloadPageQuery{}, nil, bizerr.BadRequest.ParameterError.New(
+			fmt.Sprintf("unsupported model download category %q", request.Category),
+		)
+	}
+	request.Sort, err = pagination.DefaultAndValidateSort(request.Sort, "-updatedAt", modelDownloadSortFields)
+	if err != nil {
+		return modelDownloadPageQuery{}, nil, err
+	}
+
+	statuses := c.QueryArray("status")
+	if err := pagination.ValidateAllowedValues(statuses, modelDownloadStatuses, "model download status"); err != nil {
+		return modelDownloadPageQuery{}, nil, err
+	}
+	return request, statuses, nil
+}
+
+// ListDownloads returns model download records using the shared page protocol.
+//
+//	@Summary	分页获取模型下载任务
+//	@Description	Without page_size, an omitted or nonpositive page preserves the complete legacy array.
+//	@Description	Legacy page/pageSize requests keep items, total and summary; canonical page_size adds page metadata.
+//	@Tags		ModelDownload
+//	@Produce	json
+//	@Security	Bearer
+//	@Param		page		query	int		false	"Page number"
+//	@Param		page_size	query	int		false	"Page size, 1-200"
+//	@Param		pageSize	query	int		false	"Legacy page size, defaults to 20 and caps at 100"
+//	@Param		search		query	string	false	"Search download name"
+//	@Param		category	query	string	false	"Filter by model or dataset"
+//	@Param		status		query	string	false	"Filter by status; repeatable"
+//	@Param		sort		query	string	false	"Sort fields"
+//	@Param		include_summary	query	bool	false	"Set false with page_size to omit status totals"	default(true)
+//	@Success	200			{object}	resputil.Response[ModelDownloadListResp]
+//	@Router		/v1/model-download/models/downloads [get]
+//	@Router		/v1/admin/model-download/models/downloads [get]
+func (mgr *ModelDownloadMgr) ListDownloads(c *gin.Context) {
+	request, statuses, err := bindModelDownloadPageQuery(c)
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	db := query.ModelDownload.WithContext(ctx).UnderlyingDB().Session(&gorm.Session{NewDB: true, Initialized: true})
+	response := ModelDownloadListResp{Page: request.Page, PageSize: request.PageSize}
+	err = pagination.WithListSnapshot(db, request.Page > 0, func(tx *gorm.DB) error {
+		var readErr error
+		response.Items, response.Total, readErr = mgr.readDownloadList(c, query.Use(tx), request, statuses)
+		if readErr != nil || request.Page == 0 || !request.IncludeSummary {
+			return readErr
+		}
+		// Isolate the optional aggregate with a savepoint. PostgreSQL aborts
+		// the transaction on SQL errors, even after the page was read successfully.
+		var summary map[string]int64
+		summaryErr := tx.Transaction(func(nested *gorm.DB) error {
+			var err error
+			summary, err = downloadStatusSummary(ctx, query.Use(nested), request.Category)
+			return err
+		})
+		if summaryErr != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			klog.Warningf("count download status summary failed: %v", summaryErr)
+			summary = map[string]int64{}
+		}
+		response.Summary = &summary
+		return nil
+	})
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+	if request.Page == 0 {
+		resputil.Success(c, response.Items)
+		return
+	}
+	canonicalPage := c.Request.URL.Query().Has("page_size")
+	if !canonicalPage {
+		response.Page, response.PageSize = 0, 0
+	}
+	resputil.Success(c, response)
+}
+
+func downloadListQuery(ctx context.Context, conn *query.Query, category string, statuses []string, search string) query.IModelDownloadDo {
+	q := conn.ModelDownload
+	db := q.WithContext(ctx)
+	if category != "" {
+		db = db.Where(q.Category.Eq(category))
+	}
+	if len(statuses) > 0 {
+		db = db.Where(q.Status.In(statuses...))
+	}
+	if search != "" {
+		db.ReplaceDB(db.UnderlyingDB().Where("LOWER(model_downloads.name) LIKE ? ESCAPE '\\'", util.ContainsPattern(search)))
+	}
+	return db
+}
+
+// readDownloadList reads records, creator preloads and requester associations on the supplied connection.
+func (mgr *ModelDownloadMgr) readDownloadList(
+	c *gin.Context, conn *query.Query, request modelDownloadPageQuery, statuses []string,
+) ([]ModelDownloadResp, int64, error) {
+	q := conn.ModelDownload
+	db := downloadListQuery(c.Request.Context(), conn, request.Category, statuses, request.Search).Preload(q.Creator)
+	if c.Request.URL.Query().Has("page_size") && request.Sort == "-updatedAt" {
+		// An unset timestamp is serialized as Go's zero time. Sort both forms
+		// together before paging so the ID tie-breaker matches the CLI list.
+		db.ReplaceDB(db.UnderlyingDB().Clauses(clause.OrderBy{Expression: clause.Expr{
+			SQL:  "COALESCE(?, ?) DESC, ? DESC",
+			Vars: []any{q.UpdatedAt.RawExpr(), time.Time{}, q.ID.RawExpr()},
+		}}))
+	} else {
+		db = db.Order(pagination.SortFields(request.Sort, modelDownloadSortFields, "model_downloads.id DESC")...)
+	}
+	var downloads []*model.ModelDownload
+	var total int64
+	var err error
+	if request.Page == 0 {
+		downloads, err = db.Find()
+	} else {
+		downloads, total, err = db.FindByPage((request.Page-1)*request.PageSize, request.PageSize)
+	}
+	if err != nil {
+		return nil, 0, bizerr.Internal.DatabaseError.Wrap(err, "list model downloads failed")
+	}
+	token := util.GetToken(c)
+	items := make([]ModelDownloadResp, len(downloads))
+	for i, download := range downloads {
+		items[i] = convertDownloadToResp(download, token)
+	}
+	if err := applyDownloadUserContext(c.Request.Context(), conn, items, token); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ListDownloadsSummary returns status totals independently from list filters.
+//
+//	@Summary	获取模型下载任务状态汇总
+//	@Tags		ModelDownload
+//	@Produce	json
+//	@Security	Bearer
+//	@Param		category	query		string	false	"Filter by model or dataset"
+//	@Success	200			{object}	resputil.Response[map[string]int64]
+//	@Router		/v1/model-download/models/downloads/summary [get]
+func (mgr *ModelDownloadMgr) ListDownloadsSummary(c *gin.Context) {
+	category := c.Query("category")
+	if category != "" && category != CategoryModel && category != CategoryDataset {
+		resputil.HandleError(c, bizerr.BadRequest.ParameterError.New(
+			fmt.Sprintf("unsupported model download category %q", category),
+		))
+		return
+	}
+	summary, err := downloadStatusSummary(c.Request.Context(), query.Q, category)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "count download status summary failed"))
+		return
+	}
+	resputil.Success(c, summary)
 }

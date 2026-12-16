@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"time"
@@ -39,10 +40,10 @@ type JobListOptions struct {
 	All         bool
 	Admin       bool
 	Username    string
-	Search      string
 	Days        int
-	Status      string
-	JobType     string
+	Search      string
+	Statuses    []string
+	JobTypes    []string
 	Node        string
 	Interactive bool
 	Batch       bool
@@ -87,10 +88,10 @@ type JobInfo struct {
 	Owner                   string       `json:"owner"`
 	UserInfo                UserInfo     `json:"userInfo"`
 	JobType                 string       `json:"jobType"`
-	ScheduleType            int          `json:"scheduleType"`
 	WaitingToleranceSeconds *int64       `json:"waitingToleranceSeconds,omitempty"`
 	Queue                   string       `json:"queue"`
 	Status                  string       `json:"status"`
+	PodGroupPhase           string       `json:"podGroupPhase,omitempty"`
 	CreatedAt               time.Time    `json:"createdAt"`
 	StartedAt               time.Time    `json:"startedAt"`
 	CompletedAt             time.Time    `json:"completedAt"`
@@ -110,11 +111,11 @@ type JobDetail struct {
 	UserInfo                UserInfo                 `json:"userInfo"`
 	JobName                 string                   `json:"jobName"`
 	JobType                 string                   `json:"jobType"`
-	ScheduleType            int                      `json:"scheduleType"`
 	WaitingToleranceSeconds *int64                   `json:"waitingToleranceSeconds,omitempty"`
 	Queue                   string                   `json:"queue"`
 	Resources               ResourceList             `json:"resources"`
 	Status                  string                   `json:"status"`
+	PodGroupPhase           string                   `json:"podGroupPhase,omitempty"`
 	ProfileData             map[string]interface{}   `json:"profileData,omitempty"`
 	ScheduleData            map[string]interface{}   `json:"scheduleData,omitempty"`
 	Events                  []map[string]interface{} `json:"events,omitempty"`
@@ -154,9 +155,9 @@ type JobCommonRequest struct {
 	Selectors         []NodeSelectorRequirement `json:"selectors,omitempty"`
 	Template          string                    `json:"template,omitempty"`
 	AlertEnabled      bool                      `json:"alertEnabled"`
+	SysAdminEnabled   bool                      `json:"sysAdminEnabled,omitempty"`
 	CpuPinningEnabled bool                      `json:"cpuPinningEnabled,omitempty"`
 	Forwards          []Forward                 `json:"forwards,omitempty"`
-	ScheduleType      *int                      `json:"scheduleType,omitempty"`
 }
 
 type CreateInteractiveJobRequest struct {
@@ -223,6 +224,7 @@ func (c *Client) ListJobs(opts JobListOptions) (Page[JobInfo], error) {
 		prefix = AdminVCJobsPrefix
 	}
 	path := prefix
+	opts.ListOptions = opts.ListOptions.Normalize()
 	values := jobListValues(opts)
 	switch {
 	case opts.Username != "":
@@ -230,19 +232,16 @@ func (c *Client) ListJobs(opts JobListOptions) (Page[JobInfo], error) {
 	case opts.All && !opts.Admin:
 		path += "/all"
 	}
-	var result Response[Page[JobInfo]]
+	var result Response[json.RawMessage]
 	resp, err := c.httpClient.R().
 		SetSuccessResult(&result).
 		SetErrorResult(&result).
 		SetQueryParamsFromValues(values).
 		Get(path)
-	if err != nil {
-		return Page[JobInfo]{}, &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return Page[JobInfo]{}, err
 	}
-	return result.Data, nil
+	return decodeListPage[JobInfo](result, resp.GetStatusCode(), opts.ListOptions)
 }
 
 func jobListValues(options JobListOptions) url.Values {
@@ -253,8 +252,8 @@ func jobListValues(options JobListOptions) url.Values {
 	if options.Search != "" {
 		values.Set("search", options.Search)
 	}
-	if options.Status != "" {
-		values.Set("status", options.Status)
+	for _, status := range options.Statuses {
+		values.Add("status", status)
 	}
 	if options.Node != "" {
 		values.Set("node", options.Node)
@@ -267,8 +266,8 @@ func jobListValues(options JobListOptions) url.Values {
 }
 
 func selectedJobTypes(options JobListOptions) []string {
-	if options.JobType != "" {
-		return []string{options.JobType}
+	if len(options.JobTypes) > 0 {
+		return options.JobTypes
 	}
 	if options.Interactive {
 		return []string{"jupyter", "webide"}
@@ -282,10 +281,7 @@ func selectedJobTypes(options JobListOptions) []string {
 func (c *Client) GetJob(name string) (*JobDetail, error) {
 	var result Response[JobDetail]
 	resp, err := c.httpClient.R().SetSuccessResult(&result).SetErrorResult(&result).Get(VCJobsPrefix + "/" + url.PathEscape(name) + "/detail")
-	if err != nil {
-		return nil, &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return nil, err
 	}
 	return &result.Data, nil
@@ -294,10 +290,7 @@ func (c *Client) GetJob(name string) (*JobDetail, error) {
 func (c *Client) GetJobPods(name string) ([]PodDetail, error) {
 	var result Response[[]PodDetail]
 	resp, err := c.httpClient.R().SetSuccessResult(&result).SetErrorResult(&result).Get(VCJobsPrefix + "/" + url.PathEscape(name) + "/pods")
-	if err != nil {
-		return nil, &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return nil, err
 	}
 	return result.Data, nil
@@ -306,10 +299,7 @@ func (c *Client) GetJobPods(name string) ([]PodDetail, error) {
 func (c *Client) GetJobEvents(name string) ([]map[string]interface{}, error) {
 	var result Response[[]map[string]interface{}]
 	resp, err := c.httpClient.R().SetSuccessResult(&result).SetErrorResult(&result).Get(VCJobsPrefix + "/" + url.PathEscape(name) + "/event")
-	if err != nil {
-		return nil, &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return nil, err
 	}
 	return result.Data, nil
@@ -318,10 +308,7 @@ func (c *Client) GetJobEvents(name string) ([]map[string]interface{}, error) {
 func (c *Client) GetJobYAML(name string) (string, error) {
 	var result Response[string]
 	resp, err := c.httpClient.R().SetSuccessResult(&result).SetErrorResult(&result).Get(VCJobsPrefix + "/" + url.PathEscape(name) + "/yaml")
-	if err != nil {
-		return "", &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return "", err
 	}
 	return result.Data, nil
@@ -330,10 +317,7 @@ func (c *Client) GetJobYAML(name string) (string, error) {
 func (c *Client) GetJobTemplate(name string) (string, error) {
 	var result Response[string]
 	resp, err := c.httpClient.R().SetSuccessResult(&result).SetErrorResult(&result).Get(VCJobsPrefix + "/" + url.PathEscape(name) + "/template")
-	if err != nil {
-		return "", &NetworkError{Cause: err}
-	}
-	if err := errorFromResponse(resp, result.Code, result.Message); err != nil {
+	if err := errorFromRequest(resp, err, result.Code, result.Message); err != nil {
 		return "", err
 	}
 	return result.Data, nil

@@ -16,6 +16,7 @@
 import { DurationDialog } from '@/routes/admin/jobs/-components/duration-dialog'
 import { Link, linkOptions } from '@tanstack/react-router'
 import {
+  ChartLineIcon,
   EllipsisVerticalIcon as DotsHorizontalIcon,
   InfoIcon,
   LockIcon,
@@ -51,7 +52,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui-custom/alert-dialog'
 
-import { IJobInfo, JobStatus, getJobStateType } from '@/services/api/vcjob'
+import { IJobInfo, JobStatus, canManageJobLock, getJobStateType } from '@/services/api/vcjob'
 
 // Link Options for portal job navigation
 const portalJobDetailLinkOptions = linkOptions({
@@ -111,9 +112,7 @@ export const JobActionsMenu = ({
   const detailLinkOptions = isAdminView ? adminJobDetailLinkOptions : portalJobDetailLinkOptions
   const shouldStop = jobInfo.status !== 'Deleted' && jobInfo.status !== 'Freed'
 
-  // Admin view: only show lock button for Running or Pending (NotStarted) jobs
-  const isPending = jobInfo.status === 'Pending' || jobStatus === JobStatus.NotStarted
-  const canLockInAdminView = isAdminView && (jobStatus === JobStatus.Running || isPending)
+  const canLockInAdminView = isAdminView && canManageJobLock(jobInfo.status)
 
   return (
     <>
@@ -122,7 +121,6 @@ export const JobActionsMenu = ({
           isOpen={isLockSheetOpen}
           onOpenChange={setIsLockSheetOpen}
           jobName={jobInfo.jobName}
-          scheduleType={jobInfo.scheduleType}
         />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -151,12 +149,18 @@ export const JobActionsMenu = ({
                     {t('jobs.actions.dropdown.clone')}
                   </Link>
                 </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/portal/jobs/new/tensorboard" search={{ sourceJob: jobInfo.jobName }}>
+                    <ChartLineIcon className="text-highlight-blue size-4" />
+                    {t('tensorboard.jobAction.createPanel')}
+                  </Link>
+                </DropdownMenuItem>
                 {canExtend && jobStatus === JobStatus.Running && (
                   <JobLockMenuItem jobInfo={jobInfo} onLock={() => setIsLockSheetOpen(true)} />
                 )}
               </>
             )}
-            {isAdminView && canLockInAdminView && (
+            {canLockInAdminView && (
               <>
                 <DropdownMenuItem
                   onClick={handleLockClick}

@@ -12,6 +12,7 @@ Use this file when you change handlers, services, DAO/model code, database migra
 
 - **Go**: `backend/go.mod` currently requires `1.25.4`. Before running backend build, test, or local-run targets, check `go version`. You can use [gvm](https://github.com/moovweb/gvm) (recommended `v1.0.22`) and run `gvm applymod` in the directory containing `go.mod`, or install Go directly.
 - **kubectl**: required, recommended `v1.33`. Running the project needs a Kubernetes cluster; Kind or Minikube is fine for test/learning.
+- Keep Go sources and shell scripts in LF form, as enforced by `.gitattributes`. The job-session shell scripts are embedded in the backend binary and executed in Linux containers, including when the binary is built on Windows.
 
 When installing Go directly you may need:
 
@@ -38,6 +39,8 @@ Backend uses:
   ```env
   CRATER_BE_PORT=:8088
   ```
+
+If a local proxy returns fake IPs, set `CRATER_AGENT_PERSONAL_LLM_DNS` on the backend process to a trusted DNS resolver's `host:port` for personal model requests. The resolved addresses still go through public IP and HTTPS checks.
 
 ### Local Run
 
@@ -75,6 +78,7 @@ Common targets:
 | `make curd` | Generate GORM CRUD code |
 | `make docs` | Generate swag docs |
 | `make pre-commit-check` | Run pre-commit checks manually |
+| `make test-job-sessions` | Run isolated SSH/exec and browser request compatibility tests with the race detector |
 | `make build` / `make build-migrate` | Build main / migration binary |
 | `make run-storage` | Run the storage server locally, default port `7320` |
 | `make build-storage` | Build the storage server binary without starting it |
@@ -85,7 +89,12 @@ Common targets:
 - **Name by identity**: admin API functions take an `Admin` prefix; user API functions take a `User` prefix.
 - **Document external APIs**: changing an external API must update its `swag` annotations; if no annotation change is needed, say so explicitly.
 - **Decide CLI compatibility versions**: for every API consumed by the CLI, apply the root [CLI / Backend API Compatibility Versions](../CONTRIBUTING.md#cli--backend-api-compatibility-versions) rules. Update `internal/version/api.go` and the CLI constants together when the shared contract counter changes; raise `MinSupportedCLIAPIVersion` only when this backend can no longer serve the older CLI without a fallback. Never gate a request on the diagnostic version header.
+- **Preserve complete-list callers without duplicating APIs**: database list routes converted to optional pagination return the legacy complete array or wrapper when neither `page` nor `page_size` is supplied. Explicit pagination uses the same permission-scoped query and returns page metadata. Resource-definition lists and Kubernetes node and Pod lists retain their existing complete-list paths and metadata handling; do not add cursor pagination to these lists as part of the database pagination change. Existing paginated endpoints retain their historical parameter aliases and response shapes. Keep compatibility tests for both database response modes; never route responses by the diagnostic version header.
 - **Keep handlers thin**: handlers dispatch requests and responses. Move complex business logic to the Service layer.
+
+## Dataset Pagination Tests
+
+Run `GIN_MODE=debug CRATER_DEBUG_CONFIG_PATH="$PWD/etc/example-config.yaml" go test ./internal/service/dataset -count=1` for SQLite coverage. To execute the same list regressions against PostgreSQL 16, set `CRATER_TEST_POSTGRES_DSN` to a dedicated test database and run `make test-dataset-postgres`. The test role needs permission to create schemas. Each test creates and removes its own schema. CI runs both database modes in separate steps.
 
 ## Job Template Compatibility
 
@@ -148,9 +157,25 @@ For local debug, put these in `backend/.debug.env` and run `make run-storage`. I
 
 The repo root `.vscode/launch.json` provides a "Backend Debug Server" configuration. Open the project at the root, set breakpoints, press `F5`, and select it. Its `cwd` is `${workspaceFolder}/backend`, `program` points to `backend/cmd/crater/main.go`, and it connects to the cluster via `KUBECONFIG`.
 
+## Job Phase Query Tests
+
+Run `make test-job-phases` for the isolated SQLite phase assertions. They cover the shared display-phase fixtures, legacy status queries, intersecting status/phase filters, facet scopes, stable ordering and pagination.
+
+For the real PostgreSQL dialect, provide `CRATER_TEST_POSTGRES_DSN` through the environment, pointing to a dedicated PostgreSQL 16 test database, then run the following targets.
+
+```bash
+make test-job-phases-postgres
+make test-job-phases-postgres-performance
+```
+
+The first target executes the same query assertions on PostgreSQL and checks Overview owner/GPU facets. Each database fixture uses temporary tables on a pinned transaction, and cleanup rolls back the transaction and closes the connection. The Backend PR Check supplies an ephemeral PostgreSQL 16 service and waits for its health check before running this target. Connection details and credentials for developer environments belong outside Git.
+
+The performance target creates 10,000, 100,000 and 1,000,000 synthetic jobs in temporary tables, with JIT disabled for reproducible comparisons. It records `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` for the existing creation-time and raw-status sorts, display-phase sorts, and scoped/unscoped phase facets. Each `PHASE_PLAN` log entry contains the dataset size, query case and complete plan for comparing execution time and index use. Run it separately from the functional CI checks when measuring performance.
+
 ## Before Submitting Backend Changes
 
 - Run the relevant `make` target, usually `make pre-commit-check` for final checks.
+- `make test-job-sessions` covers SSH/exec access, container selection, user environment and streaming, plus browser query-token/native Header parsing. Request parsing is tested from its source files to avoid the unrelated service initialization database migration. It runs in pre-commit and backend PR checks without a database or cluster.
 - If API behavior changed, confirm `swag` annotations, frontend usage, CLI behavior, and error presentation are aligned.
 - If an API used by the CLI changed, record whether `APIVersion` and `MinSupportedCLIAPIVersion` changed and why.
 - If job template payloads changed, confirm the versioning / compatibility decision.

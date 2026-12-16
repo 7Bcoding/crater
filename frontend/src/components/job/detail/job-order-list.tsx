@@ -38,24 +38,28 @@ import {
   createViewOnlyConfig,
 } from '@/components/approval-order/approval-order-operations'
 
-import {
-  type ApprovalOrder,
-  listApprovalOrdersbyName,
-  reviewApprovalOrder,
-} from '@/services/api/approvalorder'
+import { type ApprovalOrder, reviewApprovalOrder } from '@/services/api/approvalorder'
+import { queryJobApprovalOrders } from '@/services/query/job'
+import { invalidateApprovalOrderLists } from '@/services/query/pagination-cache'
 
 import useAdmin from '@/hooks/use-admin'
 import { useApprovalOrderLock } from '@/hooks/use-approval-order-lock'
+import { useAuth } from '@/hooks/use-auth'
+
+import { compareApprovalOrderCreation } from '@/utils/approval-order-history'
 
 interface JobOrderListProps {
   jobName: string
+  currentOrderId?: number
 }
 
-export default function JobOrderList({ jobName }: JobOrderListProps) {
+export default function JobOrderList({ jobName, currentOrderId }: JobOrderListProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const isAdmin = useAdmin()
+  const { user } = useAuth()
   const navigate = useNavigate()
+  const showHistory = currentOrderId !== undefined
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [rejectTarget, setRejectTarget] = useState<ApprovalOrder | null>(null)
@@ -66,19 +70,20 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
     selectedJob,
     selectedExtHours,
     isDelayDialogOpen,
-    isFetchingJob,
+    isProcessingLock,
     handleApproveWithDelay,
-    handleDelaySuccess,
-    setIsDelayDialogOpen,
+    submitApprovalLock,
+    onDelayDialogOpenChange,
   } = useApprovalOrderLock()
 
   const query = useQuery({
-    queryKey: ['approvalorders', 'byName', jobName],
-    queryFn: () => listApprovalOrdersbyName(jobName),
+    ...queryJobApprovalOrders(jobName, { includeWithdrawn: showHistory }),
     select: (res) =>
       [...(res.data ?? [])].sort((a, b) => {
+        if (showHistory) return compareApprovalOrderCreation(b, a)
+
         // 先按状态排序：待审批 > 已批准 > 已拒绝
-        const statusOrder = { Pending: 0, Approved: 1, Rejected: 2, Canceled: 3 }
+        const statusOrder = { Pending: 0, Approved: 1, Rejected: 2, Canceled: 3, Queued: 4 }
         const statusDiff = (statusOrder[a.status] ?? 4) - (statusOrder[b.status] ?? 4)
         if (statusDiff !== 0) return statusDiff
 
@@ -88,11 +93,7 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
   })
 
   // 刷新工单列表
-  const refetchOrders = () => {
-    queryClient.invalidateQueries({
-      queryKey: ['approvalorders', 'byName', jobName],
-    })
-  }
+  const refetchOrders = () => void invalidateApprovalOrderLists(queryClient)
 
   // 批准操作（仅用于无需锁定的场景）
   const { mutate: approveOrder, isPending: isApproving } = useMutation({
@@ -163,11 +164,7 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
   // 创建操作配置 - 根据是否是管理员显示不同的操作
   const createActionConfig = (order: ApprovalOrder): ApprovalOrderActionConfig => {
     if (!isAdmin) {
-      const config = createViewOnlyConfig(handleViewOrder)
-      // 临时调试：确认配置正确
-      // eslint-disable-next-line no-console
-      console.log('View-only config created:', config)
-      return config
+      return order.creatorID === user?.id ? createViewOnlyConfig(handleViewOrder) : {}
     }
 
     const isPending = order.status === 'Pending'
@@ -185,8 +182,7 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
             approveOrder(order)
           }
         },
-        label: order.type === 'job' ? '批准并锁定' : '批准',
-        disabled: () => isApproving || isRejecting || isFetchingJob,
+        disabled: () => isApproving || isRejecting || isProcessingLock,
       },
       reject: {
         show: isPending,
@@ -195,7 +191,7 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
           setRejectReason('')
           setRejectDialogOpen(true)
         },
-        disabled: () => isApproving || isRejecting,
+        disabled: () => isApproving || isRejecting || isProcessingLock,
       },
     }
   }
@@ -218,12 +214,13 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
     <>
       <ApprovalOrderDataTable
         query={query}
-        storageKey={`job_orders_${jobName}`}
+        storageKey={`${showHistory ? 'job_order_history' : 'job_orders'}_${jobName}`}
         info={{
           title: '相关工单',
           description: `与作业 ${jobName} 相关的工单`,
         }}
         showExtensionHours={isAdmin}
+        currentOrderId={currentOrderId}
         renderActions={(order) => (
           <ApprovalOrderOperations order={order} config={createActionConfig(order)} />
         )}
@@ -235,11 +232,10 @@ export default function JobOrderList({ jobName }: JobOrderListProps) {
           key={`${selectedOrder.id}-${selectedExtHours}`} // 默认值变化时重建
           jobs={[selectedJob]}
           open={isDelayDialogOpen}
-          setOpen={setIsDelayDialogOpen}
-          onSuccess={handleDelaySuccess}
-          setExtend={selectedJob.locked}
-          defaultDays={Math.floor((selectedExtHours || 8) / 24)}
-          defaultHours={(selectedExtHours || 8) % 24}
+          setOpen={onDelayDialogOpenChange}
+          submitLock={submitApprovalLock}
+          defaultDays={Math.floor(selectedExtHours / 24)}
+          defaultHours={selectedExtHours % 24}
         />
       )}
 

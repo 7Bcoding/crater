@@ -34,6 +34,12 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 
+import { AgentActionButton } from '@/components/agent/agent-action-button'
+import { agentFormCapabilities } from '@/components/agent/form-capabilities'
+import {
+  defineAgentFormFields,
+  useAgentFormCapability,
+} from '@/components/agent/use-agent-form-capability'
 import LoadableButton from '@/components/button/loadable-button'
 import { SandwichLayout } from '@/components/sheet/sandwich-sheet'
 import {
@@ -49,10 +55,13 @@ import {
 
 import { CreateModelDownloadReq, apiCreateModelDownload } from '@/services/api/modeldownload'
 import { apiGetModelDownloadLimitConfig } from '@/services/api/system-config'
+import { invalidateModelDownloadLists } from '@/services/query/pagination-cache'
 
 import { showErrorToast } from '@/utils/toast'
 
 import { cn } from '@/lib/utils'
+
+import { getModelDownloadReuseNotice } from './model-download-result'
 
 const createFormSchema = (t: TFunction) =>
   z.object({
@@ -67,6 +76,35 @@ const createFormSchema = (t: TFunction) =>
     category: z.enum(['model', 'dataset']),
     token: z.string().optional(),
   })
+
+type ModelDownloadFormValues = z.infer<ReturnType<typeof createFormSchema>>
+
+const agentFields = defineAgentFormFields<ModelDownloadFormValues>()([
+  {
+    path: 'source',
+    label: 'craterAgent.formFields.downloadSource',
+    valueType: 'string',
+    includeCurrentValue: true,
+  },
+  {
+    path: 'category',
+    label: 'craterAgent.formFields.resourceType',
+    valueType: 'string',
+    includeCurrentValue: true,
+  },
+  {
+    path: 'name',
+    label: 'craterAgent.formFields.modelOrDataset',
+    valueType: 'string',
+    includeCurrentValue: true,
+  },
+  {
+    path: 'revision',
+    label: 'craterAgent.formFields.revision',
+    valueType: 'string',
+    includeCurrentValue: true,
+  },
+])
 
 interface ModelDownloadDialogProps {
   closeSheet: () => void
@@ -87,7 +125,7 @@ export function ModelDownloadDialog({
     queryFn: () => apiGetModelDownloadLimitConfig().then((res) => res.data),
   })
 
-  const form = useForm<z.infer<typeof formSchema>>({
+  const form = useForm<ModelDownloadFormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       name: '',
@@ -96,6 +134,16 @@ export function ModelDownloadDialog({
       category: defaultCategory,
       token: '',
     },
+  })
+  const agentCapability =
+    defaultCategory === 'dataset'
+      ? agentFormCapabilities.datasetDownload
+      : agentFormCapabilities.modelDownload
+
+  useAgentFormCapability({
+    capability: agentCapability,
+    fields: agentFields,
+    form,
   })
 
   const source = form.watch('source')
@@ -127,8 +175,17 @@ export function ModelDownloadDialog({
           ? t('modelDownload.dialog.success.dataset')
           : t('modelDownload.dialog.success.model')
       const message = response.msg || defaultMessage
-      toast.success(message)
-      queryClient.invalidateQueries({ queryKey: ['model-downloads'] })
+      const reuseNotice = getModelDownloadReuseNotice(variables, response.data, t)
+      if (reuseNotice) {
+        toast.warning(reuseNotice.title, {
+          description: `${reuseNotice.description}${response.msg ? `\n${response.msg}` : ''}`,
+          duration: Infinity,
+          closeButton: true,
+        })
+      } else {
+        toast.success(message)
+      }
+      void invalidateModelDownloadLists(queryClient)
       setPendingRequest(null)
       closeSheet()
       form.reset()
@@ -179,13 +236,24 @@ export function ModelDownloadDialog({
         <form onSubmit={form.handleSubmit(onSubmit)}>
           <SandwichLayout
             footer={
-              <LoadableButton
-                type="submit"
-                isLoading={status === 'pending'}
-                isLoadingText={t('modelDownload.dialog.submitting')}
-              >
-                {t('modelDownload.dialog.startDownload')}
-              </LoadableButton>
+              <div className="flex gap-2">
+                <AgentActionButton
+                  context={{
+                    action: 'assist-form',
+                    title: '模型或数据集下载辅助填写',
+                    prompt: '说明需要的模型或数据集及版本，Agent 将生成可确认的下载表单建议。',
+                    route: agentCapability.route,
+                    capabilityId: agentCapability.id,
+                  }}
+                />
+                <LoadableButton
+                  type="submit"
+                  isLoading={status === 'pending'}
+                  isLoadingText={t('modelDownload.dialog.submitting')}
+                >
+                  {t('modelDownload.dialog.startDownload')}
+                </LoadableButton>
+              </div>
             }
           >
             <FormField
@@ -268,6 +336,7 @@ export function ModelDownloadDialog({
                       {...field}
                     />
                   </FormControl>
+                  <FormDescription>{t('modelDownload.dialog.reuseHint')}</FormDescription>
                   <FormMessage />
                 </FormItem>
               )}
@@ -323,7 +392,8 @@ export function ModelDownloadDialog({
               {t('modelDownload.dialog.confirmTitle', { category: pendingCategoryLabel })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('modelDownload.dialog.confirmDescription', { quota: quotaHint })}
+              {t('modelDownload.dialog.confirmDescription', { quota: quotaHint })}{' '}
+              {t('modelDownload.dialog.reuseHint')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {pendingRequest && (

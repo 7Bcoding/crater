@@ -23,6 +23,46 @@ import (
 	"github.com/raids-lab/crater/dao/model"
 )
 
+func TestAgentRunActionMigrationAndRollback(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		t.Run(map[bool]string{false: "upgrade", true: "fresh"}[fresh], func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh {
+				err = db.AutoMigrate(&model.AgentRun{})
+			} else {
+				err = db.Exec(`CREATE TABLE agent_runs (id text primary key, status text)`).Error
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			migration := agentRunActionMigration()
+			for attempt := 0; attempt < 2; attempt++ {
+				if err := migration.Migrate(db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, field := range []string{"TriggerToolCallID", "AccountID", "Context"} {
+				if !db.Migrator().HasColumn(&model.AgentRun{}, field) {
+					t.Fatalf("missing %s", field)
+				}
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				if err := migration.Rollback(db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, field := range []string{"TriggerToolCallID", "AccountID", "Context"} {
+				if db.Migrator().HasColumn(&model.AgentRun{}, field) {
+					t.Fatalf("rollback retained %s", field)
+				}
+			}
+		})
+	}
+}
+
 //nolint:gocyclo // One integration test verifies forward, repeated, rollback, and repeated rollback behavior.
 func TestModelDatasetSourceMigrationAndRollback(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:model_dataset_source_migration?mode=memory&cache=shared"), &gorm.Config{})
@@ -124,5 +164,134 @@ func TestModelDownloadSubmissionMigrationAndRollback(t *testing.T) {
 	}
 	if db.Migrator().HasTable(&model.ModelDownloadSubmission{}) {
 		t.Fatal("model download submission table remains after rollback")
+	}
+}
+
+func TestStorageQuotaMigrationAndRollback(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:storage_quota_migration?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE users (
+		id integer primary key,
+		created_at datetime,
+		updated_at datetime,
+		deleted_at datetime,
+		name text,
+		space text
+	)`).Error; err != nil {
+		t.Fatalf("create legacy users table: %v", err)
+	}
+
+	migration := storageQuotaMigration()
+	if err := migration.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := migration.Migrate(db); err != nil {
+		t.Fatalf("idempotent migrate: %v", err)
+	}
+	if !db.Table("users").Migrator().HasColumn(&model.User{}, "SpaceQuota") {
+		t.Fatal("users.space_quota was not created")
+	}
+	if !db.Migrator().HasTable(&model.UserSpaceSize{}) {
+		t.Fatal("user_space_sizes was not created")
+	}
+
+	if err := migration.Rollback(db); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if err := migration.Rollback(db); err != nil {
+		t.Fatalf("idempotent rollback: %v", err)
+	}
+	if db.Table("users").Migrator().HasColumn(&model.User{}, "SpaceQuota") {
+		t.Fatal("users.space_quota remains after rollback")
+	}
+	if db.Migrator().HasTable(&model.UserSpaceSize{}) {
+		t.Fatal("user_space_sizes remains after rollback")
+	}
+}
+
+func TestUploadRecoveryMigrationPreservesExistingStagedBytes(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE approval_orders (id integer primary key, creator_id integer, created_at datetime, deleted_at datetime, type text)",
+		"CREATE TABLE file_upload_sessions (id integer primary key, status text, confirmed_bytes integer, updated_at datetime)",
+		"INSERT INTO file_upload_sessions VALUES (1,'Waiting',19,'2026-12-01'),(2,'Completed',41,'2026-12-01')",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := uploadRecoveryMigration()
+	for range 2 {
+		if err := m.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reserved []int64
+	if err := db.Model(&model.FileUploadSession{}).Order("id").Pluck("stage_reserved_bytes", &reserved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(reserved) != 2 || reserved[0] != 19 || reserved[1] != 0 {
+		t.Fatalf("migrated reservations = %v", reserved)
+	}
+	var matched int64
+	if err := db.Model(&model.FileUploadSession{}).Where("id=1 AND last_progress_at=updated_at").Count(&matched).Error; err != nil || matched != 1 {
+		t.Fatalf("existing retention clock lost: %d, %v", matched, err)
+	}
+	if err := m.Rollback(db); err != nil {
+		t.Fatal(err)
+	}
+	if db.Migrator().HasColumn(&model.FileUploadSession{}, "LastProgressAt") {
+		t.Fatal("rollback retained the progress field")
+	}
+}
+
+func TestUserLastLoginMigration(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.Exec(`CREATE TABLE users (id integer primary key, name text, created_at datetime)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO users (id, name, created_at) VALUES (1, 'historical-user', '2020-01-01')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	migration := userLastLoginMigration()
+	for range 2 {
+		if err := migration.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var oldUser struct {
+		Name        string
+		LastLoginAt *string
+	}
+	if err := db.Table("users").First(&oldUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	if oldUser.Name != "historical-user" || oldUser.LastLoginAt != nil {
+		t.Fatal("migration changed historical data or guessed login time")
+	}
+	for range 2 {
+		if err := migration.Rollback(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.Migrator().HasColumn("users", "last_login_at") {
+		t.Fatal("rollback kept the login column")
+	}
+	var count int64
+	if err := db.Table("users").Count(&count).Error; err != nil || count != 1 {
+		t.Fatal("rollback lost existing users")
 	}
 }

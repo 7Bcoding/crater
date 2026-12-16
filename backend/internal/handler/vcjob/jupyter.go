@@ -40,7 +40,7 @@ type (
 // CreateJupyterJob godoc
 //
 //	@Summary		Create a Jupyter job
-//	@Description	Create a Jupyter job
+//	@Description	SYS_ADMIN is disabled by default. sysAdminEnabled requires current administrator authorization.
 //	@Tags			VolcanoJob
 //	@Accept			json
 //	@Produce		json
@@ -48,6 +48,7 @@ type (
 //	@Param			CreateJupyterReq	body		CreateJupyterReq		true	"Create Jupyter Job Request"
 //	@Success		200					{object}	resputil.Response[any]	"Success"
 //	@Failure		400					{object}	resputil.Response[any]	"Request parameter error"
+//	@Failure		403	{object}	resputil.Response[any]	"SYS_ADMIN is not authorized"
 //	@Failure		500					{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs/jupyter [post]
 //
@@ -60,17 +61,18 @@ func (mgr *VolcanojobMgr) CreateJupyterJob(c *gin.Context) {
 		resputil.BadRequestError(c, err.Error())
 		return
 	}
-	scheduleType, err := req.validateScheduleOptions(true)
-	if err != nil {
-		resputil.BadRequestError(c, err.Error())
-		return
-	}
-	scheduleMetadata, err := mgr.resolveJobScheduleMetadata(c.Request.Context(), scheduleType)
+	waitingToleranceSeconds, err := mgr.resolveWaitingTolerance(c.Request.Context())
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.ServiceError)
 		return
 	}
-	if !mgr.preCheckCreateJob(c, token, scheduleType, true) {
+
+	if err := util.CheckStorageQuota(token.Username, req.VolumeMounts, mgr.kubeClient, mgr.config); err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+
+	if !mgr.preCheckCreateJob(c, token, true) {
 		return
 	}
 
@@ -84,13 +86,16 @@ func (mgr *VolcanojobMgr) CreateJupyterJob(c *gin.Context) {
 	}
 
 	// 如果希望接受邮件，则需要确保邮箱已验证
+	if !config.GetConfig().UserFieldEnabled("email") {
+		req.AlertEnabled = false
+	}
 	if req.AlertEnabled && !utils.CheckUserEmail(c, token.UserID) {
 		resputil.Error(c, "Email not verified", resputil.UserEmailNotVerified)
 		return
 	}
 
 	// Generate job name with type prefix (RFC 1035 compliant)
-	jobName := utils.GenerateJobName("jpt", token.Username)
+	jobName := jobSubmissionName(c, token, "jpt")
 	// baseURL for ingress paths (without type prefix)
 	baseURL := jobName[4:] // Remove "jpt-" prefix
 
@@ -113,13 +118,15 @@ func (mgr *VolcanojobMgr) CreateJupyterJob(c *gin.Context) {
 		token,
 		baseURL,
 		&req.CreateJobCommon,
-		scheduleMetadata,
+		waitingToleranceSeconds,
+		c.Request.UserAgent(),
 	)
 
 	// 5. Create the pod spec
 	podSpec, err := generateInteractivePodSpec(
 		c,
 		token,
+		jobName,
 		&req.CreateJobCommon,
 		req.Resource,
 		req.Image,
@@ -171,8 +178,8 @@ func (mgr *VolcanojobMgr) CreateJupyterJob(c *gin.Context) {
 		},
 	}
 
-	if err = mgr.submitJob(c, token, &job); err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+	if err = mgr.submitJob(c, token, &job, req.SysAdminEnabled); err != nil {
+		handleJobSubmissionError(c, err)
 		return
 	}
 
@@ -200,7 +207,7 @@ func (mgr *VolcanojobMgr) GetJobToken(c *gin.Context) {
 	}
 
 	token := util.GetToken(c)
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -303,7 +310,7 @@ func (mgr *VolcanojobMgr) CreateSnapshot(c *gin.Context) {
 	}
 
 	// find from db
-	job, err := getJob(c, req.JobName, &token)
+	job, err := getJob(c.Request.Context(), req.JobName, &token)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return

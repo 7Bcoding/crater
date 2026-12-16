@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	batch "volcano.sh/apis/pkg/apis/batch/v1alpha1"
@@ -52,6 +53,7 @@ type SparseJobMgr struct {
 	name       string
 	jobclient  *crclient.RecommendDLJobController
 	kubeClient kubernetes.Interface
+	kubeConfig *rest.Config
 	banService *service.UserBanService
 }
 
@@ -60,6 +62,7 @@ func NewSparseJobMgr(conf *handler.RegisterConfig) handler.Manager {
 		name:       "spjobs",
 		jobclient:  &crclient.RecommendDLJobController{Client: conf.Client},
 		kubeClient: conf.KubeClient,
+		kubeConfig: conf.KubeConfig,
 		banService: conf.UserBanService,
 	}
 }
@@ -116,6 +119,20 @@ type (
 	}
 )
 
+// Create godoc
+//
+// @Summary Create a SEACS job
+// @Description SYS_ADMIN is disabled by default. sysAdminEnabled requires current administrator authorization.
+// @Tags SparseJob
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param job body CreateRecommendDLJobReq true "Job creation request"
+// @Success 200 {object} resputil.Response[any] "Success"
+// @Failure 400 {object} resputil.Response[any] "Invalid request"
+// @Failure 403 {object} resputil.Response[any] "SYS_ADMIN is not authorized"
+// @Failure 500 {object} resputil.Response[any] "Service error"
+// @Router /v1/spjobs/training [post]
 func (mgr *SparseJobMgr) Create(c *gin.Context) {
 	req := &CreateRecommendDLJobReq{}
 	if err := c.ShouldBindJSON(req); err != nil {
@@ -125,6 +142,11 @@ func (mgr *SparseJobMgr) Create(c *gin.Context) {
 
 	token := util.GetToken(c)
 	if !handler.RequireUserBanCapability(c, mgr.banService, service.UserBanCapabilityJobSubmission) {
+		return
+	}
+
+	if err := util.CheckStorageQuota(token.Username, req.VolumeMounts, mgr.kubeClient, mgr.kubeConfig); err != nil {
+		resputil.HandleError(c, err)
 		return
 	}
 
@@ -188,6 +210,10 @@ func (mgr *SparseJobMgr) Create(c *gin.Context) {
 			EmbeddingTableCount: req.EmbeddingTableCount,
 			InputTensor:         req.InputTensor,
 		},
+	}
+	if err := service.ApplyUserJobCapabilities(c.Request.Context(), token.UserID, req.SysAdminEnabled, &job.Spec.Template.Spec); err != nil {
+		resputil.HandleError(c, err)
+		return
 	}
 	if req.Command != nil {
 		job.Spec.Template.Spec.Containers[0].Command = []string{"sh", "-c", *req.Command}

@@ -15,23 +15,12 @@
  */
 import { t } from 'i18next'
 
-import { jobPhases } from '@/components/badge/job-phase-badge'
+import { getJobFilterOptions, jobPhases } from '@/components/badge/job-phase-badge'
 import { jobTypes } from '@/components/badge/job-type-badge'
 import { DataTableToolbarConfig } from '@/components/query-table/toolbar'
 
-import { ScheduleType } from '@/services/api/vcjob'
+import { type JobDisplayPhaseValue, JobPhase } from '@/services/api/vcjob'
 import type { IFacetResponse } from '@/services/types'
-
-export const scheduleTypes = [
-  {
-    value: String(ScheduleType.Backfill),
-    label: t('jobs.scheduleTypes.backfill'),
-  },
-  {
-    value: String(ScheduleType.Normal),
-    label: t('jobs.scheduleTypes.normal'),
-  },
-]
 
 export const getHeader = (key: string): string => {
   switch (key) {
@@ -41,8 +30,8 @@ export const getHeader = (key: string): string => {
       return t('jobs.headers.jobName')
     case 'jobType':
       return t('jobs.headers.jobType')
-    case 'scheduleType':
-      return t('jobs.headers.scheduleType')
+    case 'clientInfo':
+      return t('jobs.clientType')
     case 'queue':
       return t('jobs.headers.queue')
     case 'owner':
@@ -70,23 +59,24 @@ export const getHeader = (key: string): string => {
 
 export const jobToolbarConfig: DataTableToolbarConfig = {
   filterInput: {
-    placeholder: t('jobs.toolbar.searchPlaceholder'),
+    get placeholder() {
+      return t('jobs.toolbar.searchPlaceholder')
+    },
     key: 'name',
   },
   filterOptions: [
     {
       key: 'jobType',
-      title: t('jobs.filters.jobType'),
+      get title() {
+        return t('jobs.filters.jobType')
+      },
       option: jobTypes,
     },
     {
-      key: 'scheduleType',
-      title: t('jobs.filters.scheduleType'),
-      option: scheduleTypes,
-    },
-    {
       key: 'status',
-      title: t('jobs.filters.status'),
+      get title() {
+        return t('jobs.filters.status')
+      },
       option: jobPhases,
     },
   ],
@@ -99,15 +89,15 @@ export function getRemoteJobToolbarConfig(
 ): DataTableToolbarConfig {
   const facetKeys: Record<string, string> = {
     jobType: 'job_type',
-    scheduleType: 'schedule_type',
-    status: 'status',
+    status: 'phase',
   }
   return {
     globalSearch: { enabled: true, placeholder: t('jobs.toolbar.searchPlaceholder') },
     filterOptions: jobToolbarConfig.filterOptions.map((filter) => ({
       ...filter,
       remoteFacets: true,
-      option: filter.option
+      showZeroCountOptions: filter.key === 'status',
+      option: (filter.key === 'status' ? getJobFilterOptions() : filter.option)
         ?.filter(
           (option) =>
             filter.key !== 'jobType' ||
@@ -126,4 +116,16 @@ export function getRemoteJobToolbarConfig(
     })),
     getHeader,
   }
+}
+
+export function getJobOverviewPhases(facets?: IFacetResponse) {
+  const filterValues = new Set(getJobFilterOptions().map(({ value }) => value))
+  return (facets?.facets.phase ?? [])
+    .filter(({ value }) => value !== JobPhase.Deleted && value !== JobPhase.Freed)
+    .map(({ value, count }) => ({
+      id: value,
+      filterable: filterValues.has(value),
+      phase: value === 'Init' ? JobPhase.Init : (value as JobDisplayPhaseValue),
+      value: count,
+    }))
 }

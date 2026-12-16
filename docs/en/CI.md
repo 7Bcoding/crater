@@ -12,27 +12,33 @@ Before open-sourcing to GitHub, this project was hosted on a GitLab instance dep
 
 Crater's CI process is built on GitHub Actions, primarily serving code quality assurance and artifact publishing. Unlike traditional CI/CD processes, we only retain the continuous integration (CI) part, leaving continuous deployment (CD) to users to handle according to their own environments. This design ensures code quality and standardized build artifacts while giving users flexibility in deployment.
 
-The inputs of the CI process mainly include source code, Dockerfiles, documentation files, and Helm Chart configurations in the repository; the outputs are build artifacts, including multi-platform Docker images, static websites, and Helm Chart packages. All Docker images and Helm Charts are stored in GitHub Container Registry (GHCR), and the documentation website is deployed on GitHub Pages. Users can access these artifacts through the corresponding addresses.
+The inputs of the CI process mainly include source code, Dockerfiles, documentation files, Helm Chart configurations, and CLI packaging scripts in the repository; the outputs are build artifacts, including multi-platform Docker images, static websites, Helm Chart packages, and CLI npm packages. All Docker images and Helm Charts are stored in GitHub Container Registry (GHCR), the documentation website is deployed on GitHub Pages, and the CLI is published to the npm registry. Users can access these artifacts through the corresponding addresses.
 
 ### Goals
 
-Crater's CI process aims to ensure code quality, standardize build artifacts, and provide users with ready-to-use images and Charts through automation. It ensures code quality through PR checks, reduces manual intervention through automated builds and publishing, meets different environment needs through multi-platform support, and ensures artifact traceability and storage efficiency through version management and cleanup strategies.
+Crater's CI process aims to ensure code quality, standardize build artifacts, and provide users with ready-to-use images, Charts, and a CLI through automation. It ensures code quality through PR checks, reduces manual intervention through automated builds and publishing, meets different environment needs through multi-platform support, and ensures artifact traceability and storage efficiency through version management and cleanup strategies.
 
 ### Technology Stack
 
-Crater's CI process is built on GitHub Actions, Docker Buildx, and GitHub Container Registry (GHCR). GitHub Actions provides deeply integrated CI capabilities with the repository without requiring additional third-party service configuration; Docker Buildx enables cross-platform builds through QEMU emulation, building both amd64 and arm64 architecture images simultaneously to meet different hardware environment needs; GHCR serves as a unified storage for container images and Helm Charts, integrates with GitHub's permission system, supports OCI standards, and enables automated authentication through `GITHUB_TOKEN`.
+Crater's CI process is built on GitHub Actions, Docker Buildx, GitHub Container Registry (GHCR), and the npm registry. GitHub Actions provides deeply integrated CI capabilities with the repository without requiring additional third-party service configuration; Docker Buildx enables cross-platform builds through QEMU emulation, building both amd64 and arm64 architecture images simultaneously to meet different hardware environment needs; GHCR serves as a unified storage for container images and Helm Charts, integrates with GitHub's permission system, supports OCI standards, and enables automated authentication through `GITHUB_TOKEN`. The CLI does not go to GHCR: it cross-compiles native binaries and publishes them to the npm registry as one entry package plus platform packages.
+
+### Publish triggers
+
+Formal publication is started by Git tags, not by GitHub Releases. Pushes to `main` publish development artifacts according to each workflow's existing path filters; an exact `vX.Y.Z` tag then publishes versioned artifacts. A GitHub Release, if a maintainer writes one, is only human-authored notes: it must not trigger any workflow and must not carry published binaries, images, or charts. Do not reintroduce events such as `release.published` as triggers, and do not let one component's Release start other components. Do not move a published release tag. Repository-wide rules are in [Publish Workflows](../../CONTRIBUTING.md#publish-workflows).
 
 ### CI Process Categories
 
-Crater's CI process is divided into four main categories based on different build targets, each with independent trigger conditions and build processes:
+Crater's CI process is divided into five main categories based on different build targets, each with independent trigger conditions and build processes:
 
 - **Frontend & Backend** is the core of the CI process, responsible for code quality checks and image build publishing for application services (Backend, Frontend, Storage). It adopts a two-stage design: the PR check stage performs code style checks (Lint) and build verification to ensure code quality; the build and publish stage builds multi-platform images and pushes them to GHCR after code merge, while managing storage space through automatic cleanup strategies.
 
+- **CLI** handles checks and npm publication for the independently distributed command-line client. PR checks run `make pre-commit-check`, cross-build six targets, and verify all seven npm packages without submitting them. An exact `vX.Y.Z` tag starts the formal workflow, which stages the packages through npm Trusted Publishing for maintainer approval. Updates to `main` do not publish CLI artifacts.
+
 - **Dependency Images** are responsible for building and pushing Docker images related to build tools (buildx-client, envd-client, nerdctl-client), providing necessary runtime environments for application builds. These images also support multi-platform builds and are managed uniformly through GHCR.
 
-- **Documentation Website** handles documentation building, quality checks, and automated deployment. The PR check stage verifies successful documentation builds and checks image format standards; the deployment stage automatically builds Next.js websites and deploys them to GitHub Pages; meanwhile, it ensures documentation quality and multi-language synchronization through automatic correction and translation mechanisms.
+- **Documentation Website** handles documentation building, quality checks, and automated deployment. The PR check stage verifies successful documentation builds and checks image format standards; the deployment stage automatically builds Next.js websites and deploys them to GitHub Pages; automatic translation synchronizes multi-language documentation.
 
-- **Helm Chart** is responsible for Chart validation and publishing. The PR check stage validates Chart syntax, templates, and version number updates; the publish stage packages Charts and pushes them to the GHCR OCI repository, providing users with standardized deployment solutions.
+- **Helm Chart** is responsible for Chart validation and publishing. The PR check stage validates Chart syntax, templates, and version format/consistency; the publish stage runs only for formal tags, packaging Charts and pushing them to the GHCR OCI repository, providing users with standardized deployment solutions.
 
 ---
 
@@ -412,7 +418,7 @@ The documentation website is built with Next.js and deployed on GitHub Pages, co
 
 ### Overview
 
-The documentation website's CI/CD process includes both CI (Continuous Integration) and CD (Continuous Deployment) parts. The CI part includes PR checks, automatic correction, and automatic translation: the PR check stage executes before code merge, performing build verification and image format checks; the automatic correction stage automatically corrects documentation format during PRs; the automatic translation stage automatically translates documentation and creates translation PRs after code merge. The CD part includes documentation deployment: automatically building Next.js websites and deploying them to GitHub Pages after code merge. Inputs are documentation source code (Markdown, MDX, configuration files, etc.), and outputs are static websites deployed on GitHub Pages.
+The documentation website's CI/CD process includes both CI (Continuous Integration) and CD (Continuous Deployment) parts. The CI part includes PR checks and automatic translation: the PR check stage executes before code merge, performing build verification and image format checks; the automatic translation stage automatically translates documentation and creates translation PRs after code merge. The CD part includes documentation deployment: automatically building Next.js websites and deploying them to GitHub Pages after code merge. Inputs are documentation source code (Markdown, MDX, configuration files, etc.), and outputs are static websites deployed on GitHub Pages.
 
 Unlike frontend/backend and dependency images, the documentation website includes not only CI (build and verification) but also CD (automatic deployment), achieving a fully automated process from code changes to production environment.
 
@@ -420,13 +426,12 @@ Taking creating a PR that updates the documentation website as an example, the e
 
 1. **When PR is created**: When the PR modifies files under `website/src/**` or `website/content/**` directories, the documentation CI runs the following stages:
    - **PR Check** (`docs-build.yml`): Builds the Next.js website to verify successful build and checks whether newly added or modified images are in WebP format
-   - **Automatic Correction** (`docs-autocorrect.yml` and `docs-autocorrect-fix.yml`): Checks documentation formatting. For internal PRs, it directly commits corrections; for Fork PRs, it runs a read-only lint check and reports issues in the workflow output
 
 2. **After PR merge**: When the PR is merged to the main branch, two workflows are triggered:
    - **Documentation Deployment** (`docs-deploy.yml`): Builds the Next.js website including Pagefind search index and deploys it to GitHub Pages, automatically updating the documentation website
    - **Automatic Translation** (`docs-autotranslate.yml`): Intelligently filters files that need translation based on file change types and PR labels, runs translation scripts, and creates PRs containing translation results (branch name: `feature/auto-translate-{run_id}`)
 
-3. **After translation PR is created**: The PR created by automatic translation triggers PR check and automatic correction workflows, but since the translation PR's commit message starts with `chore(i18n):`, the automatic translation workflow's loop prevention mechanism skips this PR to avoid infinite loops.
+3. **After translation PR is created**: The PR created by automatic translation triggers the PR check workflow.
 
 4. **After translation PR merge**: After the translation PR is merged to the main branch, the documentation deployment workflow is triggered to update the documentation website. Since the commit message starts with `chore(i18n):`, it will not trigger the automatic translation workflow again.
 
@@ -434,7 +439,7 @@ It should be noted that the current automatic translation process is still not v
 
 ### PR Check
 
-PR check is triggered when creating a Pull Request, listening to changes in `website/src/**`, `website/content/**`, `website/package.json`, and `website/pnpm-lock.yaml`. The check process includes two steps: build verification and image format check.
+PR check runs for Pull Requests that change `.github/workflows/docs-build.yml`, `charts/crater/Chart.yaml`, `website/src/**`, `website/content/**`, `website/messages/**`, `website/package.json`, or `website/pnpm-lock.yaml`. The website reads the Chart version at build time, so Chart metadata changes also trigger a build. The check process includes two steps: build verification and image format check.
 
 Build verification uses Next.js to build the website, ensuring the documentation can be built normally:
 
@@ -447,7 +452,7 @@ Image format check ensures that newly added or modified images in the PR use Web
 
 ### Documentation Build & Deployment
 
-Documentation deployment is triggered when code is pushed to the main branch, listening to changes in `website/src/**`, `website/content/**`, and `website/package.json`. The deployment process includes two stages: build and deployment.
+Documentation deployment runs on pushes to `main` that change `.github/workflows/docs-deploy.yml`, `charts/crater/Chart.yaml`, `website/src/**`, `website/content/**`, `website/messages/**`, `website/public/**`, or `website/package.json`. Updating the Chart version rebuilds the website and refreshes its version notices and badges. The deployment process includes two stages: build and deployment.
 
 The build stage uses Next.js to build the website,  and creates a `.nojekyll` file to prevent GitHub Pages from using Jekyll processing:
 
@@ -467,26 +472,6 @@ The deployment stage uses `actions/deploy-pages@v4` to deploy build artifacts to
 ```
 
 After deployment, the documentation website is automatically updated, and users can access the latest version of the documentation through the GitHub Pages URL.
-
-### Automatic Correction
-
-Automatic correction uses the `autocorrect` tool to check documentation format, triggered when creating Pull Requests and listening to changes in `website/src/**` and `website/content/**`. The workflow is split by PR source so Fork PR code never runs with a write-capable token.
-
-For internal PRs (from the same repository), automatic correction directly fixes files and commits changes:
-
-```yaml
-- name: Fix changed files
-  uses: huacnlee/autocorrect-action@v2
-  with:
-    args: autocorrect-input --fix
-
-- name: Commit changes
-  uses: stefanzweifel/git-auto-commit-action@v5
-```
-
-For Fork PRs (from external repositories), `docs-autocorrect.yml` runs on the low-privilege `pull_request` event with read-only repository access. It checks only changed documentation files and reports formatting issues in the workflow output, and contributors fix them themselves. Internal PR auto-fixes run separately in `docs-autocorrect-fix.yml` under `pull_request_target`, guarded so it never checks out a Fork PR branch.
-
-Automatic correction excludes `*.*.mdx` files (multi-language files) to avoid affecting translation files.
 
 ### Automatic Translation
 
@@ -510,78 +495,47 @@ Helm Chart is used to deploy the Crater platform to Kubernetes clusters, providi
 
 ### Overview
 
-Helm Chart's CI process adopts a two-stage design: the Chart validation stage executes during PRs, performing syntax validation, template validation, and version number checks; the Chart publishing stage executes when code is merged to the main branch or when Releases are created, packaging Charts and pushing them to the GHCR OCI repository. Inputs are Chart source code (located in the `charts/crater/` directory), outputs are packaged Helm Charts (`.tgz` files), and artifacts are stored in GHCR's `ghcr.io/raids-lab/crater` OCI repository.
+Helm Chart's CI process adopts a two-stage design: the Chart validation stage executes during PRs, performing syntax validation, template validation, and version number checks; the Chart publishing stage executes only when an exact `vX.Y.Z` tag is pushed, packaging Charts and pushing them to the GHCR OCI repository. Inputs are Chart source code (located in the `charts/crater/` directory), outputs are packaged Helm Charts (`.tgz` files), and artifacts are stored in GHCR's `ghcr.io/raids-lab/crater` OCI repository.
 
-Chart validation ensures Chart correctness and completeness, including syntax checks, template rendering validation, and version number update checks. Chart publishing packages validated Charts and pushes them to GHCR. Users can install Charts via `helm install crater oci://ghcr.io/raids-lab/crater --version <chart-version>`.
+Chart validation ensures Chart correctness and completeness, including syntax checks, template rendering validation, and version format and consistency checks. Chart publishing packages validated Charts and pushes them to GHCR. Users can install Charts via `helm install crater oci://ghcr.io/raids-lab/crater --version <chart-version>`.
 
 ### Chart Validation
 
-Chart validation is triggered when creating Pull Requests, listening to changes in the `charts/**` directory. The validation process includes four steps: syntax validation, template validation, version number check, and packaging test.
-
-Syntax validation uses `helm lint` to check Chart syntax, dependencies, templates, etc.:
+Chart validation runs for Pull Requests that change `charts/**` or either `.github/workflows/helm-chart-*.yml` workflow. After installing Helm, CI uses the same entry point as local checks and the pre-commit hook:
 
 ```yaml
-- name: Validate Chart Syntax
-  run: |
-    cd charts
-    helm lint crater/
-    helm template crater crater/ --dry-run
+- name: Check Helm Chart
+  run: make -C charts pre-commit-check
 ```
 
-`helm lint` checks Chart syntax errors, dependencies, and best practices; `helm template --dry-run` verifies whether templates can render correctly, ensuring template syntax is correct and all required values are provided.
+This command checks the working tree through two Makefile targets:
 
-Version number check ensures that each PR updates the Chart version number by comparing version numbers between the current branch and the base branch:
+- `lint` validates that `version` and `appVersion` use the same three-part `X.Y.Z` SemVer, without leading zeros, prerelease suffixes, or build metadata, then runs `helm lint`.
+- `test` runs version-validator regression tests, renders templates with `helm template --dry-run`, and tests `helm package` in a temporary directory that is cleaned up afterward.
 
-```bash
-CURRENT_VERSION=$(helm show chart charts/crater/ | grep '^version:' | awk '{print $2}')
-BASE_VERSION=$(git show "origin/$BASE_BRANCH:charts/crater/Chart.yaml" | grep '^version:' | awk '{print $2}')
-
-if [ "$CURRENT_VERSION" = "$BASE_VERSION" ]; then
-  echo "⚠️  Chart version has not been updated"
-  exit 1
-fi
-```
-
-If the version number is not updated, the PR check fails, prompting users to update the version number and follow semantic versioning standards.
-
-Packaging test uses `helm package` to test whether Charts can be packaged normally. After packaging, packaged files are deleted, used only for verification:
-
-```yaml
-- name: Package Chart (Test)
-  run: |
-    cd charts
-    helm lint crater/
-    helm package crater/
-    rm -f crater-*.tgz
-```
+Development PRs keep the shared Chart version unchanged; configuration changes accumulate until the maintenance team prepares a formal release. Regression tests cover unchanged versions, working-tree metadata independent of the index, invalid versions, and release-version mismatches. Run `make -C charts lint` or `make -C charts test` to execute either group separately.
 
 ### Chart Publishing
 
-Chart publishing executes when code is pushed to the main branch, when Releases are created, or when manually triggered, listening to changes in the `charts/**` directory. The publishing process includes two steps: packaging and pushing.
+Chart publishing runs on a `vX.Y.Z` tag push. The workflow validates the tag format with `hack/set-build-version.sh`, then checks the Chart fields against its version:
 
-The packaging stage uses `helm package` to package Charts into `.tgz` files and reads version numbers from `Chart.yaml`:
+```yaml
+- name: Validate Chart release version
+  env:
+    RELEASE_VERSION: ${{ steps.release-version.outputs.app_version }}
+  run: bash charts/hack/check-chart-version.sh --release-version "$RELEASE_VERSION"
+```
+
+After `make -C charts pre-commit-check` succeeds, the workflow logs in to GHCR and packages/pushes the Chart. The version is supplied by the validated tag:
 
 ```yaml
 - name: Package and Push Helm Chart
+  env:
+    RELEASE_VERSION: ${{ steps.release-version.outputs.app_version }}
   run: |
     cd charts
     helm package crater/
-    CHART_VERSION=$(helm show chart crater/ | grep '^version:' | awk '{print $2}')
-```
-
-The pushing stage uses `helm push` to push packaged Charts to the GHCR OCI repository:
-
-```yaml
-- name: Login to GHCR
-  uses: docker/login-action@v3
-  with:
-    registry: ${{ env.REGISTRY }}
-    username: ${{ github.repository_owner }}
-    password: ${{ secrets.GITHUB_TOKEN }}
-
-- name: Package and Push Helm Chart
-  run: |
-    helm push crater-${CHART_VERSION}.tgz oci://${{ env.REGISTRY }}/${{ env.REPOSITORY }}
+    helm push "crater-${RELEASE_VERSION}.tgz" "oci://${REGISTRY}/${REPOSITORY}"
 ```
 
 After Charts are pushed to the `ghcr.io/raids-lab/crater` OCI repository, users can install them with the following commands:
@@ -604,12 +558,62 @@ After publishing, old Chart versions are automatically cleaned up using `ghcr-cl
 
 ### Version Management
 
-Helm Chart uses Semantic Versioning to manage version numbers, with version numbers defined in the `version` field of `charts/crater/Chart.yaml`. Version number format is `MAJOR.MINOR.PATCH` (e.g., `0.1.1`), following these rules:
+Helm Chart uses Semantic Versioning to manage version numbers, with one shared version in the `version` and `appVersion` fields of `charts/crater/Chart.yaml`. Version number format is `MAJOR.MINOR.PATCH` (e.g., `0.1.1`), following these rules:
 
 - **MAJOR**: Incompatible API changes
 - **MINOR**: Backward-compatible feature additions
 - **PATCH**: Backward-compatible bug fixes
 
-The PR check stage enforces version number updates, ensuring each Chart change has a corresponding version number update. This helps users track Chart change history and select appropriate versions when upgrading.
+Daily values, template, and dependency changes accumulate until release preparation. The maintenance team coordinates version bumps; developers agree on the release version with the team before changing the version fields. After release content and verification are ready, update both version fields and the Chart README in the final release-preparation commit. Merge it into `main`, confirm the merged SHA, and immediately push the matching tag on that commit. Each release uses a new version. Administrators deploy the Chart with their environment-specific values and image tags.
 
 When Charts are published, version numbers are pushed to GHCR as tags. Users can install specific Chart versions through version numbers. The cleanup mechanism keeps at most 10 Chart versions, ensuring users can access historical versions while controlling storage space.
+
+---
+
+## CLI
+
+The CLI is an independently installed command-line client that is not deployed with the platform. Its CI differs from frontend, backend, and Storage image publishing: CLI pull requests targeting `main` run checks, while pushes to `main` do not start a CLI-specific workflow. Only an exact `vX.Y.Z` release tag starts npm staging; packages become public after maintainer approval. Repository-wide trigger rules are defined in [Publish Workflows](../../CONTRIBUTING.md#publish-workflows).
+
+### Overview
+
+CLI CI uses a two-stage design: PR checks run in `.github/workflows/cli-pr.yml`, and release staging runs in `.github/workflows/cli-release.yml`. Inputs are `cli/` source, `cli/npm/` packaging scripts, and the root `hack/set-build-version.sh` helper. After approval, the npm distribution consists of the `@raids-lab/crater-cli` entry package plus six platform packages:
+
+- `@raids-lab/crater-cli-darwin-arm64`
+- `@raids-lab/crater-cli-darwin-x64`
+- `@raids-lab/crater-cli-linux-arm64`
+- `@raids-lab/crater-cli-linux-x64`
+- `@raids-lab/crater-cli-win32-arm64`
+- `@raids-lab/crater-cli-win32-x64`
+
+The entry package pins the six platform packages as same-version `optionalDependencies`. At install time a Node launcher selects the native binary for the current `os` / `cpu`. Artifacts do not go to GHCR.
+
+Version fields are produced by the same `hack/set-build-version.sh` helper used by frontend and backend. An exact tag `v1.2.3` yields `AppVersion=1.2.3` and `BuildType=release`. Prerelease tags such as `v1.2.3-rc.1` are not supported. The workflow tag glob is `v*.*.*`; the script enforces SemVer and rejects numeric identifiers with leading zeroes.
+
+### PR Check
+
+CLI PR Check runs on pull requests targeting `main`, filtered to `cli/**`, `hack/set-build-version.sh`, and the two CLI workflow files. Its checks follow the release build and packaging path:
+
+1. **Check and resolve version**: independent jobs run in parallel. `check` uses `make pre-commit-check` in `cli/` for unit tests, snapshot checks, and npm packaging-script tests; `resolve-version` obtains development build metadata from `hack/set-build-version.sh`.
+2. **Cross-build**: after both jobs succeed, six independent matrix jobs use `cli/hack/build-release-artifact.sh` to build Linux, macOS, and Windows `amd64` / `arm64` binaries with `CGO_ENABLED=0`, then upload the build artifacts.
+3. **Prepare npm packages**: downloads all six artifacts, generates the seven package directories with placeholder npm version `0.0.0`, checks each with `npm pack --dry-run`, and packs all seven tarballs. On the Linux runner it installs the entry and `linux-x64` tarballs offline, then checks `crater -v`, `crater --version`, `crater version --json`, and `crater --help`. The tested tarballs are retained as workflow artifacts.
+
+The PR workflow never stages or publishes to npm. Its smoke test proves the packaging path and Linux x64 launcher, not execution on every target platform. Because the workflow is path-filtered, it cannot be configured as a required status check for every PR without accounting for PRs that do not trigger it.
+
+### Formal release
+
+The CLI release workflow listens only to tag pushes:
+
+```yaml
+on:
+  push:
+    tags:
+      - "v*.*.*"
+```
+
+It does not run on `main`. The same exact tag also starts the existing frontend, backend, storage, and Helm publish workflows, which publish immediately. Maintainers should push a tag once, wait for CLI staging and approval, and must not move a published release tag.
+
+The tag glob selects candidate events; `hack/set-build-version.sh` rejects anything outside the exact `vX.Y.Z` format. The release workflow runs the same `make pre-commit-check` entry point and six-target build matrix as the PR workflow. Its npm preparation job downloads all six artifacts, verifies that the remote tag still points to the built commit, packs all seven packages at the tag's version, and smoke-tests an offline Linux x64 installation. The seven tested tarballs are uploaded as workflow artifacts.
+
+Six independent platform jobs then run `npm stage publish` using GitHub OIDC and each package's npm Trusted Publisher configuration. Only after all six succeed does the entry-package job stage `@raids-lab/crater-cli`. The workflow uses Node 24 and npm 11.19.1 for staging; it does not use `NPM_TOKEN` or wait for staged packages to appear in the public registry. A successful workflow means the packages are staged, **not yet publicly installable**. A maintainer reviews them on npm and approves the six platform packages with 2FA before approving the entry package. Approval is per package, not atomic.
+
+If a staging job fails after npm may have accepted its package, check npm's Staged Packages page before rerunning it. Repeating a staged submission of the same package/version can conflict. Details and post-migration token cleanup are in [CLI release maintenance](../../cli/CONTRIBUTING.md#4-release-maintenance).

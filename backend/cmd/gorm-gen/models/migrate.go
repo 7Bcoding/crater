@@ -204,7 +204,69 @@ func dropIndexIfPresent(db *gorm.DB, table string, value any, name string) error
 	return migrator.DropIndex(value, name)
 }
 
-//nolint:gocyclo // ignore cyclomatic complexity
+func createDatasetReclaimIndexes(tx *gorm.DB) error {
+	for _, statement := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_datasets_reclaim_path ON datasets ((" + model.ReclaimPathSQL("url") + ") text_pattern_ops)",
+		"CREATE INDEX IF NOT EXISTS idx_model_downloads_reclaim_path ON model_downloads " +
+			"((" + model.ReclaimPathSQL("path") + ") text_pattern_ops)",
+		"CREATE INDEX IF NOT EXISTS idx_datasets_reclaim_info ON datasets USING gin (reclaim_info jsonb_path_ops)",
+		"CREATE INDEX IF NOT EXISTS idx_datasets_reclaim_operation ON datasets " +
+			"((reclaim_info->'operation'->>'storageKey'), (reclaim_info->'operation'->>'batchId')) " +
+			"WHERE reclaim_info->'operation'->>'storageKey' IS NOT NULL",
+	} {
+		if err := tx.Exec(statement).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func datasetReclaimMigration() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "202611241335",
+		Migrate: func(tx *gorm.DB) error {
+			for _, field := range []string{"ReclaimIdleSince", "ReclaimInfo"} {
+				if err := addColumnIfMissing(tx, "datasets", &model.Dataset{}, field); err != nil {
+					return err
+				}
+			}
+			// 存量资源的空闲起点由首次占用扫描确定。
+			if err := tx.Exec(`UPDATE datasets SET reclaim_info = '{"needsBaseline": true}'::jsonb
+				WHERE type IN ('model', 'dataset') AND reclaim_info = '{}'::jsonb`).Error; err != nil {
+				return err
+			}
+			return createDatasetReclaimIndexes(tx)
+		},
+		Rollback: func(tx *gorm.DB) error {
+			var protected int64
+			err := tx.Unscoped().Model(&model.Dataset{}).
+				Where("reclaim_info->'operation'->>'state' IN ('Queued','Deleting','CleanupFailed')").
+				Count(&protected).Error
+			if err != nil {
+				return err
+			}
+			if protected != 0 {
+				return fmt.Errorf("finish outstanding idle data reclaim operations before rolling back")
+			}
+			for _, index := range []string{
+				"idx_datasets_reclaim_path", "idx_model_downloads_reclaim_path",
+				"idx_datasets_reclaim_info", "idx_datasets_reclaim_operation",
+			} {
+				if err := tx.Exec("DROP INDEX IF EXISTS " + index).Error; err != nil {
+					return err
+				}
+			}
+			for _, field := range []string{"ReclaimInfo", "ReclaimIdleSince"} {
+				if err := dropColumnIfPresent(tx, "datasets", &model.Dataset{}, field); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}
+
+//nolint:gocyclo // The migration registry initializes the existing schema and seed data.
 func main() {
 	db := query.GetDB()
 
@@ -1197,8 +1259,8 @@ func main() {
 			ID: "202604161300",
 			Migrate: func(tx *gorm.DB) error {
 				defaults := map[string]string{
-					model.PrequeueBackfillEnabledKey:   strconv.FormatBool(model.PrequeueDefaultBackfillEnabled),
-					model.PrequeueQueueQuotaEnabledKey: strconv.FormatBool(model.PrequeueDefaultQueueQuotaEnabled),
+					"backfill_enabled":    strconv.FormatBool(false),
+					"queue_quota_enabled": strconv.FormatBool(false),
 				}
 
 				for key, value := range defaults {
@@ -1223,8 +1285,8 @@ func main() {
 			},
 			Rollback: func(tx *gorm.DB) error {
 				if err := tx.Table("prequeue_configs").Where("key IN ?", []string{
-					model.PrequeueBackfillEnabledKey,
-					model.PrequeueQueueQuotaEnabledKey,
+					"backfill_enabled",
+					"queue_quota_enabled",
 				}).Delete(nil).Error; err != nil {
 					return err
 				}
@@ -1241,7 +1303,7 @@ func main() {
 					"created_at": time.Now(),
 					"updated_at": time.Now(),
 					"key":        "enabled",
-					"value":      strconv.FormatBool(model.PrequeueDefaultBackfillEnabled),
+					"value":      strconv.FormatBool(false),
 				}).Error
 			},
 		},
@@ -1249,8 +1311,8 @@ func main() {
 			ID: "202604171200",
 			Migrate: func(tx *gorm.DB) error {
 				defaults := map[string]string{
-					model.PrequeueActivateTickerIntervalSecondsKey: strconv.FormatInt(model.PrequeueDefaultActivateTickerIntervalSeconds, 10),
-					model.PrequeueMaxTotalActivationsPerRoundKey:   strconv.FormatInt(model.PrequeueDefaultMaxTotalActivationsPerRound, 10),
+					"activate_ticker_interval_seconds": strconv.FormatInt(5, 10),
+					"max_total_activations_per_round":  strconv.FormatInt(500, 10),
 				}
 				for key, value := range defaults {
 					var count int64
@@ -1273,8 +1335,8 @@ func main() {
 			},
 			Rollback: func(tx *gorm.DB) error {
 				return tx.Table("prequeue_configs").Where("key IN ?", []string{
-					model.PrequeueActivateTickerIntervalSecondsKey,
-					model.PrequeueMaxTotalActivationsPerRoundKey,
+					"activate_ticker_interval_seconds",
+					"max_total_activations_per_round",
 				}).Delete(nil).Error
 			},
 		},
@@ -1573,8 +1635,201 @@ func main() {
 			},
 		},
 		modelDownloadSubmissionMigration(),
-	})
+		storageQuotaMigration(),
+		{
+			ID: "202609010950",
+			Migrate: func(tx *gorm.DB) error {
+				if !tx.Migrator().HasTable("prequeue_configs") {
+					return nil
+				}
+				var rows []struct {
+					Key   string
+					Value string
+				}
+				if err := tx.Table("prequeue_configs").
+					Where("deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?)", time.Now()).
+					Find(&rows).Error; err != nil {
+					return err
+				}
+				legacy := make(map[string]string, len(rows))
+				for _, row := range rows {
+					legacy[row.Key] = row.Value
+				}
 
+				values := map[string]string{}
+				quotaEnabled, quotaErr := strconv.ParseBool(legacy["queue_quota_enabled"])
+				backfillEnabled, backfillErr := strconv.ParseBool(legacy["backfill_enabled"])
+				if quotaErr == nil {
+					values["QUEUE_QUOTA_ENABLED"] = strconv.FormatBool(quotaEnabled)
+				}
+				if quotaErr == nil || backfillErr == nil {
+					values["SCHEDULER_EXTENDER_ENABLED"] = strconv.FormatBool(quotaEnabled || backfillEnabled)
+				}
+				tolerance, toleranceErr := strconv.ParseInt(legacy["normal_job_waiting_tolerance_seconds"], 10, 64)
+				if toleranceErr == nil && tolerance > 0 {
+					values["JOB_WAITING_TOLERANCE_SECONDS"] = strconv.FormatInt(tolerance, 10)
+				}
+
+				for key, value := range values {
+					var count int64
+					if err := tx.Table("system_configs").Where("key = ?", key).Count(&count).Error; err != nil {
+						return err
+					}
+					if count > 0 {
+						continue
+					}
+					if err := tx.Table("system_configs").Create(map[string]any{"key": key, "value": value}).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			Rollback: func(tx *gorm.DB) error {
+				return tx.Table("system_configs").Where("key IN ?", []string{
+					"SCHEDULER_EXTENDER_ENABLED",
+					"QUEUE_QUOTA_ENABLED",
+					"JOB_WAITING_TOLERANCE_SECONDS",
+				}).Delete(nil).Error
+			},
+		},
+		{
+			ID: "202609011000",
+			Migrate: func(tx *gorm.DB) error {
+				return dropTableIfPresent(tx, "prequeue_configs")
+			},
+			Rollback: func(tx *gorm.DB) error {
+				type PrequeueConfig struct {
+					gorm.Model
+					Key      string     `gorm:"uniqueIndex:idx_prequeue_configs_key;size:100;not null;comment:配置项的键"`
+					Value    string     `gorm:"type:text;not null;comment:配置项的值"`
+					ExpireAt *time.Time `gorm:"index:idx_prequeue_configs_expire_at;comment:配置项过期时间"`
+				}
+				return createTableIfMissing(tx, &PrequeueConfig{})
+			},
+		},
+		{
+			ID: "202609011200",
+			Migrate: func(tx *gorm.DB) error {
+				type Job struct {
+					ScheduleType *int `gorm:"index:idx_jobs_schedule_type;default:1;not null;comment:调度类型"`
+				}
+				if tx.Table("jobs").Migrator().HasColumn(&Job{}, "ScheduleType") {
+					if err := tx.Table("jobs").
+						Where("schedule_type = 0 AND deleted_at IS NULL").
+						Update("last_settled_at", time.Now()).Error; err != nil {
+						return err
+					}
+				}
+				if err := dropIndexIfPresent(tx, "jobs", &Job{}, "ScheduleType"); err != nil {
+					return err
+				}
+				return dropColumnIfPresent(tx, "jobs", &Job{}, "ScheduleType")
+			},
+			Rollback: func(tx *gorm.DB) error {
+				type Job struct {
+					ScheduleType *int `gorm:"index:idx_jobs_schedule_type;default:1;not null;comment:调度类型"`
+				}
+				if err := addColumnIfMissing(tx, "jobs", &Job{}, "ScheduleType"); err != nil {
+					return err
+				}
+				return createIndexIfMissing(tx, "jobs", &Job{}, "ScheduleType")
+			},
+		},
+		{
+			ID: "202609071000",
+			Migrate: func(tx *gorm.DB) error {
+				type Job struct {
+					PodGroupPhase string `gorm:"comment:volcano PodGroup 的原始 phase"`
+				}
+				return addColumnIfMissing(tx, "jobs", &Job{}, "PodGroupPhase")
+			},
+			Rollback: func(tx *gorm.DB) error {
+				type Job struct {
+					PodGroupPhase string `gorm:"comment:volcano PodGroup 的原始 phase"`
+				}
+				return dropColumnIfPresent(tx, "jobs", &Job{}, "PodGroupPhase")
+			},
+		},
+		userContainerSysAdminMigration(),
+		{
+			ID: "202610291500",
+			Migrate: func(tx *gorm.DB) error {
+				if err := createTableIfMissing(tx, &model.UserLLMConfig{}); err != nil {
+					return err
+				}
+				if err := createTableIfMissing(tx, &model.AgentConversation{}); err != nil {
+					return err
+				}
+				if err := createTableIfMissing(tx, &model.AgentRun{}); err != nil {
+					return err
+				}
+				return createTableIfMissing(tx, &model.AgentMessage{})
+			},
+			Rollback: func(tx *gorm.DB) error {
+				if err := dropTableIfPresent(tx, &model.AgentMessage{}); err != nil {
+					return err
+				}
+				if err := dropTableIfPresent(tx, &model.AgentRun{}); err != nil {
+					return err
+				}
+				if err := dropTableIfPresent(tx, &model.AgentConversation{}); err != nil {
+					return err
+				}
+				return dropTableIfPresent(tx, &model.UserLLMConfig{})
+			},
+		},
+		approvalOrderReviewerMigration(),
+		userLastLoginMigration(),
+		{
+			ID: "202611220001",
+			Migrate: func(tx *gorm.DB) error {
+				type ResourceUsageDaily struct {
+					StatDate              time.Time `gorm:"type:date;primaryKey;comment:统计日期(UTC)"`
+					UserID                uint      `gorm:"primaryKey;autoIncrement:false;index:idx_daily_usage_user;comment:用户ID"`
+					AccountID             uint      `gorm:"primaryKey;autoIncrement:false;index:idx_daily_usage_account;comment:账户ID"`
+					ResourceName          string    `gorm:"type:varchar(255);primaryKey;comment:资源名称(空串表示日进度标记)"`
+					UsageSeconds          float64   `gorm:"type:numeric(30,9);not null;comment:分配用量(资源单位秒)"`
+					EffectiveUsageSeconds float64   `gorm:"type:numeric(30,9);not null;comment:估算有效用量(资源单位秒)"`
+					ProfiledUsageSeconds  float64   `gorm:"type:numeric(30,9);not null;comment:已评估分配用量(资源单位秒)"`
+					CoveredUntil          time.Time `gorm:"not null;comment:统计覆盖截止时间"`
+					IsComplete            bool      `gorm:"not null;default:false;comment:当日统计是否完成"`
+
+					UpdatedAt time.Time `gorm:"not null;autoUpdateTime:false;comment:统计水位更新时间"`
+				}
+				if !tx.Migrator().HasTable("resource_usage_daily") {
+					if err := tx.Table("resource_usage_daily").Migrator().CreateTable(&ResourceUsageDaily{}); err != nil {
+						return err
+					}
+				}
+				config := model.CronJobConfig{
+					Name:    "aggregate-resource-usage-daily",
+					Type:    model.CronJobTypePatrolFunc,
+					Spec:    "CRON_TZ=UTC */20 * * * *",
+					Status:  model.CronJobConfigStatusIdle,
+					Config:  datatypes.JSON(`{}`),
+					EntryID: -1,
+				}
+				return tx.Where("name = ?", config.Name).FirstOrCreate(&config).Error
+			},
+			Rollback: func(tx *gorm.DB) error {
+				if err := tx.Where("name = ?", "aggregate-resource-usage-daily").Unscoped().Delete(&model.CronJobConfig{}).Error; err != nil {
+					return err
+				}
+				if tx.Migrator().HasTable("resource_usage_daily") {
+					return tx.Migrator().DropTable("resource_usage_daily")
+				}
+				return nil
+			},
+		},
+		fileUploadTableMigration("202611290001", &model.FileUploadSession{}),
+		fileUploadColumnsMigration("202611290002", "SHA256", "StagingKey"),
+		fileUploadColumnsMigration("202611290003", "QueuedAt", "LeaseUntil"),
+		fileUploadTableMigration("202611290004", &model.FileUploadEvent{}),
+		agentRunActionMigration(),
+		datasetReclaimMigration(),
+		jobClientInfoMigration(),
+		uploadRecoveryMigration(),
+	})
 	m.InitSchema(func(tx *gorm.DB) error {
 		err := tx.AutoMigrate(
 			&model.User{},
@@ -1585,6 +1840,7 @@ func main() {
 			&model.AccountDataset{},
 			&model.UserDataset{},
 			&model.Resource{},
+			&model.ResourceUsageDaily{},
 			&model.Job{},
 			&model.AITask{},
 			&model.Kaniko{},
@@ -1595,6 +1851,8 @@ func main() {
 			&model.ImageUser{},
 			&model.CudaBaseImage{},
 			&model.ApprovalOrder{},
+			&model.FileUploadSession{},
+			&model.FileUploadEvent{},
 			&model.ResourceNetwork{},
 			&model.ResourceVGPU{},
 			&model.ModelDownload{},
@@ -1606,11 +1864,22 @@ func main() {
 			&model.GpuAnalysis{},
 			&model.SystemConfig{},
 			&model.OperationLog{},
-			&model.PrequeueConfig{},
 			&model.QueueQuotaLimit{},
 			&model.UserBanRecord{},
+			&model.UserSpaceSize{},
+			&model.UserLLMConfig{},
+			&model.AgentConversation{},
+			&model.AgentRun{},
+			&model.AgentMessage{},
 		)
 		if err != nil {
+			return err
+		}
+
+		if err := createDatasetReclaimIndexes(tx); err != nil {
+			return err
+		}
+		if err := createUploadHistoryIndex(tx); err != nil {
 			return err
 		}
 
@@ -1688,6 +1957,14 @@ func main() {
 		// 5. create initial cronjob configs
 		initialCronJobConfigs := []*model.CronJobConfig{
 			{
+				Name:    "aggregate-resource-usage-daily",
+				Type:    model.CronJobTypePatrolFunc,
+				Spec:    "CRON_TZ=UTC */20 * * * *",
+				Status:  model.CronJobConfigStatusIdle,
+				Config:  datatypes.JSON(`{}`),
+				EntryID: -1,
+			},
+			{
 				Name:    "clean-long-time-job",
 				Type:    model.CronJobTypeCleanerFunc,
 				Spec:    "*/5 * * * *",
@@ -1735,6 +2012,36 @@ func main() {
 	}
 }
 
+func storageQuotaMigration() *gormigrate.Migration {
+	type userStorageColumns struct {
+		SpaceQuota int64 `gorm:"type:bigint;default:-1"`
+	}
+
+	return &gormigrate.Migration{
+		ID: "202608020001",
+		Migrate: func(tx *gorm.DB) error {
+			if err := tx.AutoMigrate(&model.UserSpaceSize{}); err != nil {
+				return err
+			}
+
+			migrator := tx.Table("users").Migrator()
+			if !migrator.HasColumn(&userStorageColumns{}, "SpaceQuota") {
+				return migrator.AddColumn(&userStorageColumns{}, "SpaceQuota")
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			migrator := tx.Table("users").Migrator()
+			if migrator.HasColumn(&userStorageColumns{}, "SpaceQuota") {
+				if err := migrator.DropColumn(&userStorageColumns{}, "SpaceQuota"); err != nil {
+					return err
+				}
+			}
+			return tx.Migrator().DropTable(&model.UserSpaceSize{})
+		},
+	}
+}
+
 type jobListIndex struct {
 	create string
 	drop   string
@@ -1761,6 +2068,167 @@ func jobListIndexes() []jobListIndex {
 		{
 			create: `CREATE INDEX IF NOT EXISTS idx_jobs_type_creation_timestamp ON jobs (job_type, creation_timestamp DESC)`,
 			drop:   `DROP INDEX IF EXISTS idx_jobs_type_creation_timestamp`,
+		},
+	}
+}
+
+func userContainerSysAdminMigration() *gormigrate.Migration {
+	type userContainerPermission struct {
+		ContainerSysAdminEnabled bool `gorm:"not null;default:false"`
+	}
+	return &gormigrate.Migration{
+		ID: "202611021600",
+		Migrate: func(tx *gorm.DB) error {
+			return addColumnIfMissing(tx, "users", &userContainerPermission{}, "ContainerSysAdminEnabled")
+		},
+		Rollback: func(tx *gorm.DB) error {
+			return dropColumnIfPresent(tx, "users", &userContainerPermission{}, "ContainerSysAdminEnabled")
+		},
+	}
+}
+
+func agentRunActionMigration() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "202612011200",
+		Migrate: func(tx *gorm.DB) error {
+			for _, field := range []string{"TriggerToolCallID", "AccountID", "Context"} {
+				if err := addColumnIfMissing(tx, "agent_runs", &model.AgentRun{}, field); err != nil {
+					return err
+				}
+			}
+			return createIndexIfMissing(tx, "agent_runs", &model.AgentRun{}, "TriggerToolCallID")
+		},
+		Rollback: func(tx *gorm.DB) error {
+			if err := dropIndexIfPresent(tx, "agent_runs", &model.AgentRun{}, "TriggerToolCallID"); err != nil {
+				return err
+			}
+			for _, field := range []string{"Context", "AccountID", "TriggerToolCallID"} {
+				if err := dropColumnIfPresent(tx, "agent_runs", &model.AgentRun{}, field); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func approvalOrderReviewerMigration() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "202611121600",
+		Migrate: func(tx *gorm.DB) error {
+			// Both the old uint model and the pointer model use a nullable column.
+			// Older databases without the reviewer foreign key may contain zero IDs.
+			return tx.Table("approval_orders").
+				Where("reviewer_id = ?", model.InvalidUserID).
+				Update("reviewer_id", nil).Error
+		},
+		Rollback: func(_ *gorm.DB) error {
+			// Keep NULL: restoring zero IDs would violate the reviewer foreign key.
+			// No schema change is needed when rolling back the Go representation.
+			return nil
+		},
+	}
+}
+
+func fileUploadTableMigration(id string, table any) *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: id,
+		Migrate: func(tx *gorm.DB) error {
+			return createTableIfMissing(tx, table)
+		},
+		Rollback: func(tx *gorm.DB) error {
+			return tx.Migrator().DropTable(table)
+		},
+	}
+}
+
+func fileUploadColumnsMigration(id string, columns ...string) *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: id,
+		Migrate: func(tx *gorm.DB) error {
+			session := &model.FileUploadSession{}
+			migrator := tx.Migrator()
+			for _, column := range columns {
+				if migrator.HasColumn(session, column) {
+					continue
+				}
+				if err := migrator.AddColumn(session, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			session := &model.FileUploadSession{}
+			migrator := tx.Migrator()
+			for _, column := range columns {
+				if err := migrator.DropColumn(session, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func createUploadHistoryIndex(tx *gorm.DB) error {
+	return tx.Exec("CREATE INDEX IF NOT EXISTS idx_upload_task_history ON approval_orders (creator_id, created_at DESC, id DESC) " +
+		"WHERE type = 'large-file-upload' AND deleted_at IS NULL").Error
+}
+
+func uploadRecoveryMigration() *gormigrate.Migration {
+	m := fileUploadColumnsMigration("202612060001", "LastProgressAt", "StageReservedBytes", "StageReservedAt",
+		"VerificationAttempt", "VerifyUntil", "FailureReason")
+	addColumns := m.Migrate
+	m.Migrate = func(tx *gorm.DB) error {
+		if err := addColumns(tx); err != nil {
+			return err
+		}
+		if err := createUploadHistoryIndex(tx); err != nil {
+			return err
+		}
+		// Preserve the retention window and capacity already consumed by pre-upgrade sessions.
+		return tx.Model(&model.FileUploadSession{}).
+			Where("confirmed_bytes > 0 AND status <> ? AND last_progress_at IS NULL", model.FileUploadSessionCompleted).
+			UpdateColumns(map[string]any{"last_progress_at": gorm.Expr("updated_at"), "stage_reserved_bytes": gorm.Expr("confirmed_bytes")}).Error
+	}
+	dropColumns := m.Rollback
+	m.Rollback = func(tx *gorm.DB) error {
+		if err := tx.Exec("DROP INDEX IF EXISTS idx_upload_task_history").Error; err != nil {
+			return err
+		}
+		return dropColumns(tx)
+	}
+	return m
+}
+
+func jobClientInfoMigration() *gormigrate.Migration {
+	type Job struct {
+		ClientInfo datatypes.JSON `gorm:"type:jsonb;comment:作业创建客户端元数据"`
+	}
+	return &gormigrate.Migration{
+		ID: "202612011900",
+		Migrate: func(tx *gorm.DB) error {
+			return addColumnIfMissing(tx, "jobs", &Job{}, "ClientInfo")
+		},
+		Rollback: func(tx *gorm.DB) error {
+			return dropColumnIfPresent(tx, "jobs", &Job{}, "ClientInfo")
+		},
+	}
+}
+
+// A dedicated nullable column keeps historical users unknown until their next login.
+func userLastLoginMigration() *gormigrate.Migration {
+	type User struct {
+		LastLoginAt *time.Time `gorm:"comment:最后一次成功登录时间"`
+	}
+	return &gormigrate.Migration{
+		ID: "202611150001",
+		Migrate: func(tx *gorm.DB) error {
+			return addColumnIfMissing(tx, "users", &User{}, "LastLoginAt")
+		},
+		Rollback: func(tx *gorm.DB) error {
+			return dropColumnIfPresent(tx, "users", &User{}, "LastLoginAt")
 		},
 	}
 }

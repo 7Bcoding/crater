@@ -13,9 +13,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { apiGet, apiPost, apiV1Post } from '@/services/client'
-
-import { ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY } from '@/utils/store'
+import {
+  type AuthSession,
+  getAuthSession,
+  getLegacyRefreshToken,
+  replaceAuthSession,
+  requireAuthSession,
+  rotateAuthSession,
+} from '@/services/auth-session'
+import { apiClient, apiRequest } from '@/services/client'
 
 import { OK } from '../error_code'
 import { IResponse } from '../types'
@@ -70,7 +76,6 @@ export interface IAuthResponse {
   refreshToken: string
   user: IUserAttributes
   context: IUserContext
-  version: IBackendVersionInfo
 }
 
 // 定义认证模式枚举
@@ -101,24 +106,94 @@ export type IBackendVersionInfo = {
 }
 
 export const apiSignup = async (user: ISignup) => {
-  const response = await apiPost<IAuthResponse>('auth/signup', user)
+  const response = await apiRequest(
+    () => apiClient.post('auth/signup', { json: user }).json<IResponse<IAuthResponse>>(),
+    undefined,
+    'caller'
+  )
   return response.data
 }
 
-export const apiGetAuthMode = () => apiGet<IResponse<IAuthModeResponse>>('auth/mode')
+export const apiGetAuthMode = () =>
+  apiRequest(
+    () => apiClient.get('auth/mode').json<IResponse<IAuthModeResponse>>(),
+    undefined,
+    'caller'
+  )
 
-export const apiLogin = (user: ILogin) => apiPost<IResponse<IAuthResponse>>('auth/login', user)
+export const apiLogin = (user: ILogin) =>
+  apiRequest(
+    () => apiClient.post('auth/login', { json: user }).json<IResponse<IAuthResponse>>(),
+    undefined,
+    'caller'
+  )
 
-export const apiCheckToken = () => apiGet<IResponse<ICheckResponse | undefined>>('auth/check')
+export const apiCheckToken = () =>
+  apiRequest(
+    () => apiClient.get('auth/check').json<IResponse<ICheckResponse | undefined>>(),
+    undefined,
+    'caller'
+  )
 
-export const apiQueueSwitch = async (queue: string) => {
-  const response = await apiV1Post<IResponse<IAuthResponse>>('auth/switch', {
-    queue,
-  })
-  if (response.code === OK) {
-    const { accessToken, refreshToken } = response.data
-    localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
-    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+// The legacy client wrote its tokens separately. Exchange only its refresh
+// credential before mounting any authenticated UI or publishing a new owner.
+let legacyRestore: { owner: AuthSession; pending: Promise<void> } | undefined
+
+export async function restoreAuthSession() {
+  const owner = getAuthSession()
+  const original = getLegacyRefreshToken()
+  if (original) {
+    if (legacyRestore?.owner !== owner) {
+      const pending = apiRequest(
+        () =>
+          apiClient
+            .post('auth/refresh', { json: { refreshToken: original } })
+            .json<IResponse<Pick<IAuthResponse, 'accessToken' | 'refreshToken'>>>(),
+        undefined,
+        'caller'
+      ).then(({ data }) => {
+        if (!data?.accessToken || !data.refreshToken) throw new Error('Incomplete session response')
+        return rotateAuthSession(owner, original, data.accessToken, data.refreshToken)
+      })
+      legacyRestore = { owner, pending }
+    }
+    try {
+      await legacyRestore.pending
+    } finally {
+      if (legacyRestore?.owner === owner) legacyRestore = undefined
+    }
+    requireAuthSession(owner)
   }
-  return response.data
+  return apiCheckToken()
+}
+
+let latestQueueSwitch = 0
+
+export const apiQueueSwitch = async (
+  queue: string,
+  applyContext: (context: IUserContext) => void | Promise<void>
+): Promise<void> => {
+  const session = getAuthSession()
+  const sequence = ++latestQueueSwitch
+  const isCurrent = () => getAuthSession() === session && sequence === latestQueueSwitch
+
+  let response: IResponse<IAuthResponse>
+  try {
+    response = await apiRequest(
+      () => apiClient.post('v1/auth/switch', { json: { queue } }).json<IResponse<IAuthResponse>>(),
+      undefined,
+      'caller'
+    )
+  } catch (error) {
+    if (!isCurrent()) return
+    throw error
+  }
+  if (!isCurrent()) return
+  if (response.code !== OK) throw new Error(response.msg)
+
+  const { accessToken, refreshToken, context } = response.data
+  // A newer switch can start while this tab waits for another writer's transaction.
+  if (await replaceAuthSession(accessToken, refreshToken, session, isCurrent)) {
+    await applyContext(context)
+  }
 }

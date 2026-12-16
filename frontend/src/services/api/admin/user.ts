@@ -13,8 +13,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import {
+  type RemoteTableParams,
+  buildRemoteSearchParams,
+} from '@/components/query-table/remote-state'
+
 import { apiV1Delete, apiV1Get, apiV1Put } from '@/services/client'
 import { IResponse } from '@/services/types'
+import type { IPage } from '@/services/types'
 
 import { ProjectStatus } from '../account'
 import { Role } from '../auth'
@@ -31,6 +37,7 @@ export interface IUserAttributes {
   name: string
   nickname: string
   email?: string
+  identity?: string // Profile identity or position; independent of permission role
   teacher?: string
   group?: string
   expiredAt?: string
@@ -40,7 +47,14 @@ export interface IUserAttributes {
   gid?: string
 }
 
+export interface IAdminUpdateUserAttributesReq extends Partial<IUserAttributes> {
+  containerSysAdminEnabled?: boolean
+}
+
 export interface IUser {
+  createdAt: string
+  lastLoginAt?: string | null
+  containerSysAdminEnabled: boolean
   id: number
   name: string
   role: Role
@@ -82,13 +96,26 @@ export interface IUpdateUserBanReq {
   reason: string
 }
 
-export const apiAdminUserList = () => apiV1Get<IResponse<IUser[]>>('admin/users')
+export const apiAdminUserList = (params: RemoteTableParams, signal?: AbortSignal) =>
+  apiV1Get<IResponse<IPage<IUser>>>('admin/users', {
+    searchParams: buildRemoteSearchParams(params),
+    signal,
+  })
+
+export const apiAdminUserListAll = (signal?: AbortSignal) =>
+  // The selector needs one coherent set of IDs, including when membership changes during a read.
+  apiV1Get<IResponse<IUser[]>>('admin/users', { searchParams: { sort: '-id' }, signal })
 
 export const apiAdminUserDelete = (userName: string) =>
   apiV1Delete<IResponse<string>>(`admin/users/${userName}`)
 
-export const apiAdminUpdateUserAttributes = (username: string, data: IUserAttributes) =>
-  apiV1Put<IResponse<string>>(`admin/users/${username}/attributes`, data)
+export const apiAdminUserApprove = (userId: number) =>
+  apiV1Put<IResponse<string>>(`admin/users/approval/${userId}`)
+
+export const apiAdminUpdateUserAttributes = (
+  username: string,
+  data: IAdminUpdateUserAttributesReq
+) => apiV1Put<IResponse<string>>(`admin/users/${username}/attributes`, data)
 
 export const apiAdminUserUpdateRole = (userName: string, role: Role) =>
   apiV1Put<IResponse<string>>(`admin/users/${userName}/role`, {

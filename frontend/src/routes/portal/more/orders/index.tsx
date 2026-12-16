@@ -15,7 +15,7 @@
  */
 // i18n-processed-v1.1.0
 // Modified code
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { LinkIcon } from 'lucide-react'
 import { useState } from 'react'
@@ -32,36 +32,50 @@ import {
 } from '@/components/ui/dialog'
 
 import { ApprovalOrderDataTable } from '@/components/approval-order/approval-order-data-table'
+import { ApprovalOrderDraft } from '@/components/approval-order/approval-order-draft'
 import {
   ApprovalOrderOperations,
   createViewOnlyConfig,
 } from '@/components/approval-order/approval-order-operations'
 import { CopyButton } from '@/components/button/copy-button'
+import { buildRemoteQueryKey } from '@/components/query-table/remote-state'
 
-import { type ApprovalOrder, listMyApprovalOrder } from '@/services/api/approvalorder'
+import {
+  type ApprovalOrder,
+  apiGetApprovalOrderPage,
+  isLiveUploadOrder,
+} from '@/services/api/approvalorder'
+import type { IPage } from '@/services/types'
+
+import useRemoteTableState from '@/hooks/use-remote-table-state'
+
+import {
+  approvalOrderListDefaults,
+  approvalOrderTableKeys,
+  migrateApprovalOrderSorting,
+} from '@/utils/approval-order-list'
 
 export const Route = createFileRoute('/portal/more/orders/')({
+  beforeLoad: () => migrateApprovalOrderSorting('portal'),
   component: RouteComponent,
+  validateSearch: (search: Record<string, unknown>): { requestLock?: boolean } => ({
+    requestLock: search.requestLock === true ? true : undefined,
+  }),
 })
 
 function RouteComponent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const { requestLock } = Route.useSearch()
   const [urgentApprovalOrder, setUrgentApprovalOrder] = useState<ApprovalOrder | null>(null)
+  const tableState = useRemoteTableState(approvalOrderTableKeys.portal, approvalOrderListDefaults)
 
-  const query = useQuery({
-    queryKey: ['portal', 'approvalorders', 'me'],
-    queryFn: () => listMyApprovalOrder(),
-    select: (res) =>
-      [...(res.data ?? [])].sort((a, b) => {
-        // 先按状态排序：待审批 > 已批准 > 已拒绝
-        const statusOrder = { Pending: 0, Approved: 1, Rejected: 2, Canceled: 3 }
-        const statusDiff = (statusOrder[a.status] ?? 4) - (statusOrder[b.status] ?? 4)
-        if (statusDiff !== 0) return statusDiff
-
-        // 状态相同时按创建时间倒序排列（最新的在前）
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      }),
+  const query = useQuery<IPage<ApprovalOrder>, Error>({
+    queryKey: buildRemoteQueryKey('approval-orders-me', tableState.params),
+    queryFn: ({ signal }) =>
+      apiGetApprovalOrderPage(tableState.params, false, signal).then((res) => res.data),
+    refetchInterval: ({ state }) => (state.data?.items.some(isLiveUploadOrder) ? 2_000 : false),
+    placeholderData: keepPreviousData,
   })
 
   const handleViewOrder = (order: ApprovalOrder) => {
@@ -79,7 +93,7 @@ function RouteComponent() {
   if (actionConfig.custom) {
     actionConfig.custom.push({
       key: 'generate-link',
-      label: '复制审批链接',
+      label: t('common.copyLink'),
       icon: <LinkIcon className="size-4" />,
       onClick: handleGenerateLink,
       disabled: (order) => order.status !== 'Pending',
@@ -89,7 +103,7 @@ function RouteComponent() {
     actionConfig.custom = [
       {
         key: 'generate-link',
-        label: '复制审批链接',
+        label: t('common.copyLink'),
         icon: <LinkIcon className="size-4" />,
         onClick: handleGenerateLink,
         disabled: (order) => order.status !== 'Pending',
@@ -122,9 +136,25 @@ function RouteComponent() {
 
   return (
     <>
+      {requestLock ? (
+        <ApprovalOrderDraft
+          onClose={() => void navigate({ to: '/portal/more/orders', search: {} })}
+        />
+      ) : (
+        <div className="mb-3 flex justify-end">
+          <Button
+            onClick={() =>
+              void navigate({ to: '/portal/more/orders', search: { requestLock: true } })
+            }
+          >
+            {t('craterAgent.approval.new')}
+          </Button>
+        </div>
+      )}
       <ApprovalOrderDataTable
         query={query}
-        storageKey="portal_approvalorder_management"
+        remoteState={tableState}
+        storageKey={approvalOrderTableKeys.portal}
         info={{
           title: t('ApprovalOrderTable.info.title'),
           description: t('ApprovalOrderTable.info.description'),

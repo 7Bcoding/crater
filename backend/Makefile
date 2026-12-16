@@ -2,6 +2,7 @@ KUBECONFIG_PATH := $(if $(KUBECONFIG),$(KUBECONFIG),${PWD}/kubeconfig)
 KUBECONFIG_FILES := $(subst :, ,$(KUBECONFIG_PATH))
 MISSING_KUBECONFIG_FILES := $(filter-out $(wildcard $(KUBECONFIG_FILES)),$(KUBECONFIG_FILES))
 CONFIG_FILE := ./etc/debug-config.yaml
+GIN_MODE ?= debug
 CACHE_DIR := $(PWD)/.cache
 GOCACHE ?= $(CACHE_DIR)/go-build
 GOLANGCI_LINT_CACHE ?= $(CACHE_DIR)/golangci-lint
@@ -9,22 +10,7 @@ GOLANGCI_LINT_CACHE ?= $(CACHE_DIR)/golangci-lint
 export GOCACHE
 export GOLANGCI_LINT_CACHE
 
-# Version information for development builds
-# DEV_APP_VERSION ?= 1234567
-# DEV_COMMIT_SHA ?= 1234567890abcdef1234567890abcdef12345678
-# DEV_BUILD_TYPE ?= development
-# DEV_BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-# Version information for release builds
-DEV_APP_VERSION ?= 1.1.1
-DEV_COMMIT_SHA ?= 568788e23a3e72218235e4852ad76f7e56c9c2dc
-DEV_BUILD_TYPE ?= release
-DEV_BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-
-# Version information flags
-VERSION_LDFLAGS := -X main.AppVersion=$(DEV_APP_VERSION) \
-                   -X main.CommitSHA=$(DEV_COMMIT_SHA) \
-                   -X main.BuildType=$(DEV_BUILD_TYPE) \
-                   -X main.BuildTime=$(DEV_BUILD_TIME)
+load-dev-version = version_env="$$(bash ../hack/set-build-version.sh --local-env)" && eval "$$version_env"
 
 # 颜色定义
 RED := \033[31m
@@ -173,17 +159,75 @@ docs: swaggo ## Generate docs docs.
 .PHONY: run
 run: prepare show-kubeconfig fmt docs imports ## Run a controller from your host.
 	@echo "$(GREEN)🚀 Starting crater backend server...$(RESET)"
-	KUBECONFIG="$(KUBECONFIG_PATH)" go run -ldflags="$(VERSION_LDFLAGS)" cmd/crater/main.go
+	@$(load-dev-version) && GIN_MODE="$(GIN_MODE)" KUBECONFIG="$(KUBECONFIG_PATH)" go run -ldflags="$$CRATER_BUILD_LDFLAGS" cmd/crater/main.go
 
 .PHONY: pre-commit-check
-pre-commit-check: lint docs ## Run pre-commit checks (lint and generate docs).
+pre-commit-check: lint docs test-tensorboard-launcher test-job-sessions test-job-phases test-cron-cleanup ## Run lint, docs, and isolated service tests.
+
+.PHONY: test-cron-cleanup
+test-cron-cleanup: ## Test cleanup policies, including concurrency and execution history when CRATER_TEST_POSTGRES_DSN is set.
+	GIN_MODE=debug CRATER_DEBUG_CONFIG_PATH="$(CURDIR)/etc/example-config.yaml" \
+		go test -count=1 ./pkg/alert ./pkg/cleaner ./pkg/monitor ./pkg/cronjob ./internal/handler/operations \
+		-run '^Test(Cleanup|GPUUsageWindow|KubernetesPrecondition|LowGPUAny|SavedCleanupPolicy)'
+
+.PHONY: test-llm-config-audit
+test-llm-config-audit: ## Test secret-free LLM audit metadata without database initialization.
+	go test -race internal/handler/llm_config_audit.go internal/handler/llm_config_audit_test.go
+
+AGENT_SERVICE_TEST_FILES := internal/service/agent_identity.go internal/service/agent_context.go \
+		internal/service/agent_page_context.go internal/service/agent_form_capabilities.go internal/service/agent_page_context_test.go \
+		internal/service/agent_image_reference.go internal/service/agent_form_feedback.go \
+		internal/service/agent_conversation_service.go internal/service/agent_conversation_service_test.go \
+		internal/service/agent_audit_service.go internal/service/agent_audit_service_test.go \
+		internal/service/agent_tool_output_service.go internal/service/agent_tool_output_service_test.go \
+		internal/service/agent_action_service.go internal/service/agent_action_service_test.go \
+		internal/service/agent_job_submission.go internal/service/agent_job_submission_test.go \
+		internal/service/agent_platform_read_service.go internal/service/agent_platform_read_service_test.go \
+		internal/service/agent_node_resources.go \
+		internal/service/agent_job_diagnostic_service.go internal/service/agent_job_diagnostic_service_test.go
+
+.PHONY: test-agent-tools
+test-agent-tools: ## Test Agent services without loading cluster configuration.
+	go test $(AGENT_SERVICE_TEST_FILES)
+	go test ./internal/service -run '^TestAgent(ResourceMetrics|JobTrend)'
+	go test ./pkg/jobevents
+	go test ./pkg/monitor -run '^Test(JobMetricTrends|NodeNetworkTrend)'
+	go test cmd/gorm-gen/models/migrate.go cmd/gorm-gen/models/migrate_test.go -run '^TestAgentRunActionMigrationAndRollback$$'
+
+.PHONY: test-agent-job-submission
+test-agent-job-submission: ## Exercise Agent confirmation through the regular create handlers.
+	GIN_MODE=debug CRATER_DEBUG_CONFIG_PATH="$(CURDIR)/etc/example-config.yaml" \
+		go test -gcflags="all=-N -l" ./internal/handler/vcjob -run '^TestAgentConfirmationThroughCreateHandler$$' -count=1
+
+.PHONY: test-agent-audit-postgres
+test-agent-audit-postgres: ## Test Agent audit snapshots and form retries against an isolated PostgreSQL database.
+	@test -n "$$CRATER_TEST_POSTGRES_DSN" || (echo "Set CRATER_TEST_POSTGRES_DSN to an isolated PostgreSQL test database" >&2; exit 1)
+	go test -count=1 -v -run '^Test(AdminAgentAuditPostgres|AgentClonePostgres)' \
+		$(AGENT_SERVICE_TEST_FILES) internal/service/agent_audit_postgres_test.go
+
+.PHONY: test-tensorboard-launcher
+test-tensorboard-launcher: ## Test the embedded launcher with Python 3 (standard library only).
+	python3 -B -m unittest discover -s internal/service/tensorboard -p 'launcher_test.py' -v
+
+.PHONY: test-job-sessions
+test-job-sessions: ## Test job sessions and browser/native request compatibility without infrastructure.
+	go test -race ./pkg/jobsession ./pkg/jobexec ./internal/service/vcjob
+	# Test credential parsing and access logs without service initialization.
+	go test -race \
+		./internal/middleware/jwt_request.go ./internal/middleware/jwt_request_test.go \
+		./internal/middleware/access_log.go ./internal/middleware/access_log_test.go
+
+.PHONY: compatibility-test
+compatibility-test: ## Verify published and current CLI binaries with isolated handler fixtures.
+	@test -n "$(OLD_CLI_BIN)" -a -n "$(NEW_CLI_BIN)" || (echo "OLD_CLI_BIN and NEW_CLI_BIN are required" >&2; exit 1)
+	OLD_CLI_BIN="$(OLD_CLI_BIN)" NEW_CLI_BIN="$(NEW_CLI_BIN)" go test -tags=cli_compatibility ./internal/handler/image -run '^Test(ReleasedCLICompatibility|SupportedLegacyCLIListResponses)$$' -count=1 -v
 
 ##@ Build
 
 .PHONY: build
 build: fmt lint docs ## Build manager binary.
 	@echo "$(YELLOW)🔨 Building controller binary...$(RESET)"
-	go build -ldflags="-w -s $(VERSION_LDFLAGS)" -o bin/controller cmd/crater/main.go
+	@$(load-dev-version) && go build -ldflags="-w -s $$CRATER_BUILD_LDFLAGS" -o bin/controller cmd/crater/main.go
 	@echo "$(GREEN)✅ Controller binary built successfully: bin/controller$(RESET)"
 
 .PHONY: build-migrate
@@ -234,11 +278,32 @@ $(SWAGGO): $(LOCALBIN)
 .PHONY: run-storage
 run-storage: prepare fmt imports ## Run storage server from backend module.
 	@echo "$(GREEN)Starting crater storage server...$(RESET)"
-	go run -ldflags="$(VERSION_LDFLAGS)" cmd/storage-server/main.go
+	@$(load-dev-version) && GIN_MODE="$(GIN_MODE)" go run -ldflags="$$CRATER_BUILD_LDFLAGS" cmd/storage-server/main.go
 
 .PHONY: build-storage
 build-storage: fmt lint ## Build storage server binary.
 	@echo "$(YELLOW)Building storage server binary...$(RESET)"
-	go build -ldflags="-w -s $(VERSION_LDFLAGS)" -o bin/storage-server cmd/storage-server/main.go
-	go build -ldflags="-w -s $(VERSION_LDFLAGS)" -o bin/model-dataset-governance cmd/model-dataset-governance/main.go
+	@$(load-dev-version) && go build -ldflags="-w -s $$CRATER_BUILD_LDFLAGS" -o bin/storage-server cmd/storage-server/main.go
+	@$(load-dev-version) && go build -ldflags="-w -s $$CRATER_BUILD_LDFLAGS" -o bin/model-dataset-governance cmd/model-dataset-governance/main.go
 	@echo "$(GREEN)Storage server binary built successfully: bin/storage-server$(RESET)"
+
+.PHONY: test-dataset-postgres
+test-dataset-postgres: ## Execute dataset list and reclaim-protected update regressions on an isolated PostgreSQL 16 database.
+	@test -n "$(CRATER_TEST_POSTGRES_DSN)" || (echo "CRATER_TEST_POSTGRES_DSN is required" >&2; exit 1)
+	GIN_MODE=debug CRATER_DEBUG_CONFIG_PATH="$(PWD)/etc/example-config.yaml" go test ./internal/service/dataset -count=1 -v
+	GIN_MODE=debug CRATER_DEBUG_CONFIG_PATH="$(PWD)/etc/example-config.yaml" go test ./internal/handler -run '^TestUpdateDatasetWithReclaim$$' -count=1 -v
+
+.PHONY: test-job-phases
+test-job-phases: ## Verify UI-phase filters, queue scopes, and cached queue warnings without external services.
+	cd internal/handler/vcjob && CRATER_PHASE_TEST_DATABASE=sqlite go test list.go phase.go phase_test.go -count=1
+	CRATER_PHASE_TEST_DATABASE=sqlite go test -gcflags='all=-N -l' ./internal/handler/vcjob ./internal/service/jobqueue ./pkg/extender -run '^TestQueue' -count=1
+
+.PHONY: test-job-phases-postgres
+test-job-phases-postgres: ## Execute the shared phase assertions and Overview SQL on isolated PostgreSQL 16.
+	@test -n "$$CRATER_TEST_POSTGRES_DSN" || (echo "Set CRATER_TEST_POSTGRES_DSN to an isolated PostgreSQL 16 test database" >&2; exit 1)
+	cd internal/handler/vcjob && CRATER_PHASE_TEST_DATABASE=postgres go test list.go phase.go phase_test.go phase_postgres_test.go -count=1 -v
+
+.PHONY: test-job-phases-postgres-performance
+test-job-phases-postgres-performance: ## Record real query plans on 10k, 100k and 1m synthetic jobs.
+	@test -n "$$CRATER_TEST_POSTGRES_DSN" || (echo "Set CRATER_TEST_POSTGRES_DSN to an isolated PostgreSQL 16 test database" >&2; exit 1)
+	cd internal/handler/vcjob && CRATER_PHASE_TEST_DATABASE=postgres go test list.go phase.go phase_test.go phase_postgres_performance_test.go -run '^TestJobPhasePostgresPerformance$$' -count=1 -v

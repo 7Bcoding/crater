@@ -1,12 +1,13 @@
 import { getDefaultStore } from 'jotai'
-import ky, { HTTPError, Options } from 'ky'
+import { HTTPError, Options } from 'ky'
 import { toast } from 'sonner'
 
 import { logger } from '@/utils/loglevel'
-import { ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY } from '@/utils/store'
 import { configAPIBaseAtom } from '@/utils/store/config'
 import { showErrorToast } from '@/utils/toast'
 
+import { getAuthErrorMessage } from './auth-errors'
+import { clearAuthSession, getAuthTokens, rotateAuthSession } from './auth-session'
 import {
   CONFLICT_ERROR_GROUP,
   ERROR_INVALID_CREDENTIALS,
@@ -15,7 +16,6 @@ import {
   ERROR_PERMISSION_DENIED,
   ERROR_REGISTER_NOT_FOUND,
   ERROR_SERVICE_ERROR,
-  ERROR_TOKEN_EXPIRED,
   ERROR_TOKEN_INVALID,
   ERROR_USER_BANNED,
   ERROR_USER_EMAIL_NOT_VERIFIED,
@@ -28,7 +28,8 @@ import {
   LEGACY_ERROR_NOT_SPECIFIED,
   LEGACY_ERROR_USER_NOT_ALLOWED,
 } from './error_code_legacy'
-import type { IErrorResponse, IRefresh, IRefreshResponse, IResponse } from './types'
+import { createSessionClient } from './session-client'
+import type { IErrorResponse, IResponse } from './types'
 
 const store = getDefaultStore()
 const apiBase = store.get(configAPIBaseAtom)
@@ -78,7 +79,7 @@ const ERROR_POLICY_TABLE: ErrorPolicy[] = [
   {
     action: 'toast',
     match: (code) => code === LEGACY_ERROR_LEGACY_TOKEN_NOT_SUPPORTED,
-    message: '不再支持这种登陆方式，直接通过 LDAP 登录即可',
+    message: '不再支持这种登陆方式，请使用统一身份登录',
   },
   {
     action: 'toast',
@@ -199,119 +200,51 @@ export const handleApiErrorByCode = (
   return true
 }
 
-// Token 刷新函数
-const refreshTokenFn = async (): Promise<string> => {
-  const data: IRefresh = {
-    refreshToken: localStorage.getItem(REFRESH_TOKEN_KEY) || '',
-  }
-
-  // 使用基本的 ky 实例避免循环调用
-  const basicClient = ky.create({ prefixUrl: baseURL })
-
-  const response = await basicClient
-    .post('auth/refresh', { json: data })
-    .json<IResponse<IRefreshResponse>>()
-  const { accessToken, refreshToken } = response.data
-  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
-  localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
-  return accessToken
-}
-
-// 重试队列，避免并发刷新
-let isRefreshing = false
-let failedQueue: Array<{ resolve: (token: string) => void; reject: (error: unknown) => void }> = []
-
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error)
-    } else {
-      prom.resolve(token!)
-    }
-  })
-
-  failedQueue = []
-}
-
-// 创建 ky 实例
-export const apiClient = ky.create({
+export const apiClient = createSessionClient({
   prefixUrl: baseURL,
-  retry: 0,
-  timeout: 10000,
-  hooks: {
-    beforeRequest: [
-      (request) => {
-        // 添加认证头
-        const token = localStorage.getItem(ACCESS_TOKEN_KEY)
-        if (token) {
-          request.headers.set('Authorization', `Bearer ${token}`)
-        }
-        request.headers.set('Content-Type', 'application/json')
-      },
-    ],
-    afterResponse: [
-      async (request, options, response) => {
-        // 如果响应成功，直接返回
-        if (response.ok) {
-          return response
-        }
-
-        // 处理错误响应
-        if (response.status === 401) {
-          let errorData: IErrorResponse
-          try {
-            errorData = await response.clone().json()
-          } catch {
-            throw new HTTPError(response, request, options)
-          }
-
-          // 处理 token 过期
-          if (errorData.code === ERROR_TOKEN_EXPIRED) {
-            if (isRefreshing) {
-              // 如果正在刷新，将请求加入队列
-              return new Promise((resolve, reject) => {
-                failedQueue.push({ resolve, reject })
-              }).then((token) => {
-                request.headers.set('Authorization', `Bearer ${token}`)
-                return ky(request)
-              })
-            }
-
-            isRefreshing = true
-
-            try {
-              const newToken = await refreshTokenFn()
-              processQueue(null, newToken)
-
-              // 重新发起原始请求
-              request.headers.set('Authorization', `Bearer ${newToken}`)
-              return ky(request)
-            } catch (error) {
-              processQueue(error, null)
-              // 跳转到登录页
-              if (!window.location.href.endsWith('/auth')) {
-                window.location.href = '/auth'
-                throw error
-              }
-            } finally {
-              isRefreshing = false
-            }
-          }
-        }
-
-        // 对于其他错误，让它继续抛出
-        throw new HTTPError(response, request, options)
-      },
-    ],
+  getCredentials: getAuthTokens,
+  saveTokens: (access, refresh, owner, original) => {
+    if (!owner || !original) throw new DOMException('Authentication session changed', 'AbortError')
+    return rotateAuthSession(owner, original, access, refresh)
+  },
+  onInvalid: async (error, owner, expectedAccess) => {
+    if (!(await clearAuthSession(owner, expectedAccess))) return
+    sessionStorage.setItem('auth-session-hint', getAuthErrorMessage(error))
+    if (window.location.pathname.replace(/\/$/, '') !== '/auth') window.location.assign('/auth')
   },
 })
+
+export const apiFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const request = input instanceof Request ? input : undefined
+  const rawURL = request?.url ?? input.toString()
+  const parsedURL = new URL(rawURL, window.location.origin)
+  if (!parsedURL.pathname.startsWith('/api/')) {
+    throw new TypeError('apiFetch only supports Crater API URLs')
+  }
+
+  const relativeURL = `${parsedURL.pathname.slice('/api/'.length)}${parsedURL.search}`
+  const requestInit: RequestInit = request
+    ? {
+        method: request.method,
+        headers: request.headers,
+        body:
+          request.method === 'GET' || request.method === 'HEAD'
+            ? undefined
+            : await request.clone().arrayBuffer(),
+        signal: request.signal,
+        ...init,
+      }
+    : { ...init }
+  return apiClient(relativeURL, { ...requestInit, timeout: false })
+}
 
 /**
  * 通用 API 请求方法，处理错误并返回统一的响应格式
  */
 export async function apiRequest<T>(
   requestFn: () => Promise<T>,
-  errorMessage?: string
+  errorMessage?: string,
+  errorHandling: 'global' | 'caller' = 'global'
 ): Promise<IResponse<T extends IResponse<infer U> ? U : T>> {
   try {
     const response = await requestFn()
@@ -320,7 +253,7 @@ export async function apiRequest<T>(
     // 如果是 HTTPError，尝试返回后端响应内容
     if (error instanceof HTTPError) {
       try {
-        const errorResponse = await error.response.json<IErrorResponse>()
+        const errorResponse = (await error.response.clone().json()) as IErrorResponse
         const enhancedError = error as EnhancedHTTPError
 
         // Mount the parsed error response data to the error object
@@ -330,6 +263,11 @@ export async function apiRequest<T>(
           data: errorResponse,
           httpStatus: error.response.status,
         })
+
+        // Authentication forms own every failure, including field errors and network failures.
+        if (errorHandling === 'caller') {
+          throw enhancedError
+        }
 
         const matchedPolicy = resolveErrorPolicy(errorResponse.code, enhancedError)
         if (matchedPolicy) {
@@ -349,7 +287,7 @@ export async function apiRequest<T>(
         }
         // 如果是上面的 JSON 解析动作本身报错，或者 switch 里的逻辑报错
         // 这里的处理可以保持原样，或者稍微优化
-        if (error instanceof HTTPError) {
+        if (errorHandling === 'global') {
           toast.error(errorMessage, {
             description: error.message || '请求失败，请稍后重试',
           })
@@ -376,7 +314,7 @@ export const getErrorCode = async (error: unknown): Promise<[ErrorCode, string]>
     }
 
     try {
-      const errorResponse = await error.response.json<IErrorResponse>()
+      const errorResponse = (await error.response.clone().json()) as IErrorResponse
       return [errorResponse.code ?? FALLBACK_ERROR_CODE, errorResponse.msg ?? error.message]
     } catch {
       return [FALLBACK_ERROR_CODE, error.message]
@@ -394,8 +332,8 @@ export const apiV1Get = <T>(url: string, options?: Options) =>
 /**
  * POST 请求的辅助函数
  */
-export const apiV1Post = <T>(url: string, json?: unknown) =>
-  apiRequest(() => apiClient.post(`v1/${url}`, { json }).json<T>())
+export const apiV1Post = <T>(url: string, json?: unknown, options?: Options) =>
+  apiRequest(() => apiClient.post(`v1/${url}`, { ...options, json }).json<T>())
 
 /**
  * PUT 请求的辅助函数
@@ -412,8 +350,8 @@ export const apiV1Delete = <T>(url: string, json?: unknown) =>
 export const apiGet = <T>(url: string, options?: Options) =>
   apiRequest(() => apiClient.get(url, options).json<T>())
 
-export const apiPost = <T>(url: string, json?: unknown) =>
-  apiRequest(() => apiClient.post(url, { json }).json<T>())
+export const apiPost = <T>(url: string, json?: unknown, options?: Options) =>
+  apiRequest(() => apiClient.post(url, { json, ...options }).json<T>())
 
 export const apiPut = <T>(url: string, json?: unknown) =>
   apiRequest(() => apiClient.put(url, { json }).json<T>())
@@ -436,12 +374,6 @@ export const apiXMLPut = async <T>(
     const fullUrl = `${baseURL}/${url}`
 
     xhr.open('PUT', fullUrl)
-
-    // 设置认证头
-    const token = localStorage.getItem(ACCESS_TOKEN_KEY)
-    if (token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-    }
 
     // 监听上传进度
     if (onProgress) {
@@ -489,7 +421,12 @@ export const apiXMLPut = async <T>(
     xhr.timeout = 30000 // 30秒超时
 
     // 发送请求
-    xhr.send(body)
+    void apiClient
+      .withAccessToken((token) => {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+        xhr.send(body)
+      })
+      .catch(reject)
   })
 }
 
@@ -509,12 +446,6 @@ export const apiXMLDownload = async (
 
     xhr.open('GET', fullUrl)
     xhr.responseType = 'blob'
-
-    // 设置认证头
-    const token = localStorage.getItem(ACCESS_TOKEN_KEY)
-    if (token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
-    }
 
     // 监听下载进度
     if (onProgress) {
@@ -562,6 +493,11 @@ export const apiXMLDownload = async (
     xhr.timeout = 600000 // 600秒超时（下载可能需要更长时间）
 
     // 发送请求
-    xhr.send()
+    void apiClient
+      .withAccessToken((token) => {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+        xhr.send()
+      })
+      .catch(reject)
   })
 }

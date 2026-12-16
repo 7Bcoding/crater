@@ -1,0 +1,134 @@
+// Copyright 2026 The Crater Project Team, RAIDS-Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package vcjob
+
+import (
+	"context"
+	"strings"
+
+	"gorm.io/gen/field"
+	batch "volcano.sh/apis/pkg/apis/batch/v1alpha1"
+	scheduling "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
+
+	"github.com/raids-lab/crater/dao/model"
+	"github.com/raids-lab/crater/dao/query"
+	"github.com/raids-lab/crater/internal/resputil"
+	vcjobservice "github.com/raids-lab/crater/internal/service/vcjob"
+)
+
+const (
+	//nolint:misspell // Preserve the historical API spelling.
+	legacyCancelled     = "Cancelled"
+	filterPhaseInit     = vcjobservice.FilterPhaseInit
+	filterPhaseStarting = vcjobservice.FilterPhaseStarting
+)
+
+func validRawJobStatus(value string) bool {
+	switch value {
+	case string(model.Prequeue), string(batch.Pending), string(batch.Aborting), string(batch.Aborted),
+		string(batch.Running), string(batch.Restarting), string(batch.Completing), string(batch.Completed),
+		string(batch.Terminating), string(batch.Terminated), string(batch.Failed), string(model.Deleted),
+		string(model.Freed), legacyCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func validJobFilterPhase(value string) bool {
+	if value == filterPhaseInit || value == filterPhaseStarting || value == string(scheduling.PodGroupInqueue) {
+		return true
+	}
+	return value != string(model.Prequeue) && value != legacyCancelled && validRawJobStatus(value)
+}
+
+// These are sorting priorities only. Classification comes from the same CASE
+// used by filtering and facets, including the historical Prequeue alias.
+func jobFilterPhaseSortExpr(descending bool) field.Expr {
+	phases := []any{
+		filterPhaseInit, batch.Pending, scheduling.PodGroupInqueue, filterPhaseStarting,
+		batch.Running, batch.Restarting, batch.Completing, batch.Aborting, batch.Terminating,
+		batch.Completed, batch.Aborted, batch.Terminated, batch.Failed, model.Deleted, model.Freed,
+	}
+	args := []any{vcjobservice.JobFilterPhaseExpr()}
+	for rank, phase := range phases {
+		if descending {
+			rank = -rank
+		}
+		args = append(args, phase, rank)
+	}
+	args = append(args, len(phases)) // Unknown phases stay last in both directions.
+	return field.NewUnsafeFieldRaw(
+		"CASE ?"+strings.Repeat(" WHEN ? THEN CAST(? AS INTEGER)", len(phases))+" ELSE CAST(? AS INTEGER) END",
+		args...,
+	).Asc()
+}
+
+func jobPhaseCountQuery(
+	ctx context.Context,
+	scope jobListScope,
+	request *jobListQuery,
+	defaultDays int,
+	extraColumns ...field.Expr,
+) query.IJobDo {
+	columns := []field.Expr{vcjobservice.JobFilterPhaseExpr().As("value"), query.Job.ID.Count().As("count")}
+	// Group by the output alias so PostgreSQL does not see two CASE expressions
+	// with different bind parameter numbers as different grouping expressions.
+	return applyJobFilters(ctx, scope, request, defaultDays).
+		Select(append(columns, extraColumns...)...).
+		Group(field.NewString("", "value"))
+}
+
+func scanJobPhaseFacet(ctx context.Context, scope jobListScope, request *jobListQuery, defaultDays int) ([]resputil.FacetItem, error) {
+	items := make([]resputil.FacetItem, 0)
+	err := jobPhaseCountQuery(ctx, scope, request, defaultDays).
+		Order(query.Job.ID.Count().Desc(), field.NewString("", "value").Asc()).
+		Scan(&items)
+	return items, err
+}
+
+type ActiveJobCounts struct {
+	Running     int64 `json:"running"`
+	Waiting     int64 `json:"waiting"`
+	ActiveUsers int64 `json:"activeUsers"`
+}
+
+func countActiveJobs(ctx context.Context) (ActiveJobCounts, error) {
+	request := jobListQuery{
+		Statuses: append(vcjobservice.PendingJobStatuses(), string(batch.Running)),
+	}
+	var phases []struct {
+		Value      string
+		Count      int64
+		Submitters int64
+	}
+	err := jobPhaseCountQuery(ctx, jobListScope{}, &request, -1, query.Job.UserID.Distinct().Count().As("submitters")).
+		Scan(&phases)
+	if err != nil {
+		return ActiveJobCounts{}, err
+	}
+
+	var counts ActiveJobCounts
+	for _, phase := range phases {
+		switch phase.Value {
+		case string(batch.Running):
+			counts.Running = phase.Count
+			counts.ActiveUsers = phase.Submitters
+		case filterPhaseInit, string(batch.Pending), string(scheduling.PodGroupInqueue), filterPhaseStarting:
+			counts.Waiting += phase.Count
+		}
+	}
+	return counts, nil
+}

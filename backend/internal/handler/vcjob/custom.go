@@ -32,14 +32,15 @@ type (
 // CreateTrainingJob godoc
 //
 //	@Summary		Create a training job
-//	@Description	Create a training job
+//	@Description	SYS_ADMIN is disabled by default. sysAdminEnabled requires current administrator authorization.
 //	@Tags			VolcanoJob
 //	@Accept			json
 //	@Produce		json
 //	@Security		Bearer
-//	@Param			CreateTrainingReq	body		any						true	"CreateTrainingReq"
+//	@Param			CreateTrainingReq	body		CreateCustomReq						true	"CreateTrainingReq"
 //	@Success		200					{object}	resputil.Response[any]	"Success"
 //	@Failure		400					{object}	resputil.Response[any]	"Request parameter error"
+//	@Failure		403	{object}	resputil.Response[any]	"SYS_ADMIN is not authorized"
 //	@Failure		500					{object}	resputil.Response[any]	"Other errors"
 //	@Router			/v1/vcjobs/training [post]
 func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
@@ -50,17 +51,18 @@ func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
 		resputil.BadRequestError(c, err.Error())
 		return
 	}
-	scheduleType, err := req.validateScheduleOptions(true)
-	if err != nil {
-		resputil.BadRequestError(c, err.Error())
-		return
-	}
-	scheduleMetadata, err := mgr.resolveJobScheduleMetadata(c.Request.Context(), scheduleType)
+	waitingToleranceSeconds, err := mgr.resolveWaitingTolerance(c.Request.Context())
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.ServiceError)
 		return
 	}
-	if !mgr.preCheckCreateJob(c, token, scheduleType, false) {
+
+	if err := util.CheckStorageQuota(token.Username, req.VolumeMounts, mgr.kubeClient, mgr.config); err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
+
+	if !mgr.preCheckCreateJob(c, token, false) {
 		return
 	}
 
@@ -74,13 +76,16 @@ func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
 	}
 
 	// 如果希望接受邮件，则需要确保邮箱已验证
+	if !config.GetConfig().UserFieldEnabled("email") {
+		req.AlertEnabled = false
+	}
 	if req.AlertEnabled && !utils.CheckUserEmail(c, token.UserID) {
 		resputil.Error(c, "Email not verified", resputil.UserEmailNotVerified)
 		return
 	}
 
 	// Generate job name with type prefix (RFC 1035 compliant)
-	jobName := utils.GenerateJobName("sg", token.Username)
+	jobName := jobSubmissionName(c, token, "sg")
 	// baseURL for ingress paths (without type prefix)
 	baseURL := jobName[3:] // Remove "sg-" prefix
 
@@ -90,11 +95,12 @@ func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
 		token,
 		baseURL,
 		&req.CreateJobCommon,
-		scheduleMetadata,
+		waitingToleranceSeconds,
+		c.Request.UserAgent(),
 	)
 
 	// 5. Create the pod spec
-	podSpec, err := GenerateCustomPodSpec(c, token, &req)
+	podSpec, err := GenerateCustomPodSpec(c, token, jobName, &req)
 	if err != nil {
 		resputil.Error(c, err.Error(), resputil.NotSpecified)
 		return
@@ -143,8 +149,8 @@ func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
 		},
 	}
 
-	if err = mgr.submitJob(c, token, &job); err != nil {
-		resputil.Error(c, err.Error(), resputil.NotSpecified)
+	if err = mgr.submitJob(c, token, &job, req.SysAdminEnabled); err != nil {
+		handleJobSubmissionError(c, err)
 		return
 	}
 
@@ -154,6 +160,7 @@ func (mgr *VolcanojobMgr) CreateTrainingJob(c *gin.Context) {
 func GenerateCustomPodSpec(
 	ctx context.Context,
 	token util.JWTMessage,
+	jobName string,
 	custom *CreateCustomReq,
 ) (podSpec v1.PodSpec, err error) {
 	volumes, volumeMounts, err := GenerateVolumeMounts(ctx, custom.VolumeMounts, token)
@@ -163,8 +170,8 @@ func GenerateCustomPodSpec(
 
 	baseAffinity := GenerateNodeAffinity(custom.Selectors, custom.Resource)
 	affinity := GenerateArchitectureNodeAffinity(custom.Image, baseAffinity)
-	tolerations := GenerateTaintTolerationsForAccount(token)
-	envs := GenerateEnvs(ctx, token, custom.Envs)
+	tolerations := util.AccountTolerations(token)
+	envs := GenerateEnvs(ctx, token, jobName, custom.Envs)
 
 	imagePullSecrets := []v1.LocalObjectReference{}
 	if config.GetConfig().Secrets.ImagePullSecretName != "" {
@@ -213,5 +220,6 @@ func GenerateCustomPodSpec(
 		podSpec.Containers[0].Command = []string{*custom.Shell, "-c", *custom.Command}
 	}
 
+	utils.AddJobProfilingCapabilities(&podSpec)
 	return podSpec, nil
 }

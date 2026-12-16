@@ -2,12 +2,14 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { t } from 'i18next'
+import { BotIcon, CoinsIcon, NetworkIcon, Settings2Icon, SlidersHorizontalIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { Card } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import WarningAlert from '@/components/custom/warning-alert'
 
@@ -17,7 +19,7 @@ import {
   apiAdminGetLLMConfig,
   apiAdminGetModelDownloadLimitConfig,
   apiAdminGetPodBandwidthConfig,
-  apiAdminGetPrequeueConfig,
+  apiAdminGetSchedulerExtenderConfig,
   apiAdminGrantAllUsersExtraBalance,
   apiAdminResetAllBillingBalances,
   apiAdminResetLLMConfig,
@@ -26,21 +28,25 @@ import {
   apiAdminUpdateLLMConfig,
   apiAdminUpdateModelDownloadLimitConfig,
   apiAdminUpdatePodBandwidthConfig,
-  apiAdminUpdatePrequeueConfig,
+  apiAdminUpdateSchedulerExtenderConfig,
 } from '@/services/api/system-config'
 import { markApiErrorHandled } from '@/services/client'
 import { ERROR_RESOURCE_STATUS_ERROR } from '@/services/error_code'
+import { invalidateSystemBilling } from '@/services/query/pagination-cache'
 import { IErrorResponse } from '@/services/types'
 
 import { showErrorToast } from '@/utils/toast'
 
+import { AgentExecutionSettings } from './-components/agent-execution-settings'
 import { BasicSettings } from './-components/basic-settings'
 import { BillingSettings } from './-components/billing-settings'
 import { GpuAnalysis } from './-components/gpu-analysis'
+import { LargeFileUploadSettings } from './-components/large-file-upload-settings'
 import { LlmFormSchema, LlmSettings, createLlmSettingsSchema } from './-components/llm-settings'
 import { ModelDownloadLimitSettings } from './-components/model-download-limit-settings'
 import { PodBandwidthSettings } from './-components/pod-bandwidth-settings'
-import { PrequeueSettings } from './-components/prequeue-settings'
+import { SchedulerExtenderSettings } from './-components/scheduler-extender-settings'
+import { UserApprovalSettings } from './-components/user-approval-settings'
 
 export const Route = createFileRoute('/admin/more/')({
   component: RouteComponent,
@@ -50,6 +56,29 @@ export const Route = createFileRoute('/admin/more/')({
 function RouteComponent() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const [activeSection, setActiveSection] = useState('general')
+  const settingSections = [
+    {
+      value: 'general',
+      label: t('systemSetting.page.tabs.general'),
+      icon: SlidersHorizontalIcon,
+    },
+    {
+      value: 'ai',
+      label: t('systemSetting.page.tabs.ai'),
+      icon: BotIcon,
+    },
+    {
+      value: 'scheduling',
+      label: t('systemSetting.page.tabs.scheduling'),
+      icon: NetworkIcon,
+    },
+    {
+      value: 'quotas',
+      label: t('systemSetting.page.tabs.quotas'),
+      icon: CoinsIcon,
+    },
+  ]
 
   const llmForm = useForm<LlmFormSchema>({
     resolver: zodResolver(createLlmSettingsSchema(t)),
@@ -73,9 +102,9 @@ function RouteComponent() {
     queryFn: () => apiAdminGetGpuAnalysisStatus().then((res) => res.data),
   })
 
-  const { data: prequeueConfigData } = useQuery({
-    queryKey: ['admin', 'system-config', 'prequeue'],
-    queryFn: () => apiAdminGetPrequeueConfig().then((res) => res.data),
+  const { data: schedulerExtenderConfigData } = useQuery({
+    queryKey: ['admin', 'system-config', 'scheduler-extender'],
+    queryFn: () => apiAdminGetSchedulerExtenderConfig().then((res) => res.data),
   })
 
   const {
@@ -98,12 +127,9 @@ function RouteComponent() {
     queryFn: () => apiAdminGetPodBandwidthConfig().then((res) => res.data),
   })
 
-  const [backfillEnabled, setBackfillEnabled] = useState(false)
   const [queueQuotaEnabled, setQueueQuotaEnabled] = useState(false)
-  const [prequeueWaitingToleranceSeconds, setPrequeueWaitingToleranceSeconds] = useState('')
-  const [activateTickerIntervalSeconds, setActivateTickerIntervalSeconds] = useState('')
-  const [maxTotalActivationsPerRound, setMaxTotalActivationsPerRound] = useState('')
-  const [prequeueCandidateSize, setPrequeueCandidateSize] = useState('')
+  const [schedulerExtenderEnabled, setSchedulerExtenderEnabled] = useState(false)
+  const [waitingToleranceSeconds, setWaitingToleranceSeconds] = useState('')
 
   const { data: billingStatusData } = useQuery({
     queryKey: ['admin', 'system-config', 'billing-status'],
@@ -121,19 +147,14 @@ function RouteComponent() {
   }, [llmConfigData, llmForm])
 
   useEffect(() => {
-    if (prequeueConfigData) {
-      setBackfillEnabled(prequeueConfigData.backfillEnabled)
-      setQueueQuotaEnabled(prequeueConfigData.queueQuotaEnabled)
-      setPrequeueWaitingToleranceSeconds(
-        String(prequeueConfigData.normalJobWaitingToleranceSeconds ?? '')
+    if (schedulerExtenderConfigData) {
+      setQueueQuotaEnabled(schedulerExtenderConfigData.queueQuotaEnabled)
+      setSchedulerExtenderEnabled(schedulerExtenderConfigData.schedulerExtenderEnabled)
+      setWaitingToleranceSeconds(
+        String(schedulerExtenderConfigData.jobWaitingToleranceSeconds ?? '')
       )
-      setActivateTickerIntervalSeconds(
-        String(prequeueConfigData.activateTickerIntervalSeconds ?? '')
-      )
-      setMaxTotalActivationsPerRound(String(prequeueConfigData.maxTotalActivationsPerRound ?? ''))
-      setPrequeueCandidateSize(String(prequeueConfigData.prequeueCandidateSize ?? ''))
     }
-  }, [prequeueConfigData])
+  }, [schedulerExtenderConfigData])
 
   const handleError = (error: unknown) => {
     if (typeof error === 'object' && error !== null && 'data' in error) {
@@ -192,7 +213,7 @@ function RouteComponent() {
   const updateBillingMutation = useMutation({
     mutationFn: apiAdminSetBillingStatus,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'system-config', 'billing-status'] })
+      void invalidateSystemBilling(queryClient)
       toast.success(
         t('systemConfig.billing.saveSuccess', {
           defaultValue: '计费配置已更新',
@@ -264,43 +285,31 @@ function RouteComponent() {
     }
   }
 
-  const buildPrequeuePayload = () => ({
-    backfillEnabled,
+  const buildSchedulerExtenderPayload = () => ({
     queueQuotaEnabled,
-    normalJobWaitingToleranceSeconds: Number(prequeueWaitingToleranceSeconds),
-    activateTickerIntervalSeconds: Number(activateTickerIntervalSeconds),
-    maxTotalActivationsPerRound: Number(maxTotalActivationsPerRound),
-    prequeueCandidateSize: Number(prequeueCandidateSize),
+    schedulerExtenderEnabled,
+    jobWaitingToleranceSeconds: Number(waitingToleranceSeconds),
   })
 
-  const validatePrequeuePositiveIntegers = () => {
-    const positiveIntegerValues = [
-      prequeueWaitingToleranceSeconds,
-      activateTickerIntervalSeconds,
-      maxTotalActivationsPerRound,
-      prequeueCandidateSize,
-    ]
-    for (const item of positiveIntegerValues) {
-      const value = Number(item)
-      if (!Number.isInteger(value) || value <= 0) {
-        toast.error(t('systemConfig.prequeue.invalidPositiveInteger'))
-        return false
-      }
+  const validateWaitingTolerance = () => {
+    const value = Number(waitingToleranceSeconds)
+    if (!Number.isInteger(value) || value <= 0) {
+      toast.error(t('systemConfig.schedulerExtender.invalidPositiveInteger'))
+      return false
     }
     return true
   }
 
-  const invalidatePrequeueConfig = () => {
-    queryClient.invalidateQueries({ queryKey: ['admin', 'system-config', 'prequeue'] })
-    queryClient.invalidateQueries({ queryKey: ['context', 'prequeue'] })
+  const invalidateSchedulerExtenderConfig = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin', 'system-config', 'scheduler-extender'] })
     queryClient.invalidateQueries({ queryKey: ['context', 'job-resource-summary'] })
   }
 
-  const updatePrequeueMutation = useMutation({
-    mutationFn: () => apiAdminUpdatePrequeueConfig(buildPrequeuePayload()),
+  const updateSchedulerExtenderMutation = useMutation({
+    mutationFn: () => apiAdminUpdateSchedulerExtenderConfig(buildSchedulerExtenderPayload()),
     onSuccess: () => {
-      invalidatePrequeueConfig()
-      toast.success(t('systemConfig.prequeue.saveSuccess'))
+      invalidateSchedulerExtenderConfig()
+      toast.success(t('systemConfig.schedulerExtender.saveSuccess'))
     },
     onError: handleError,
   })
@@ -326,93 +335,132 @@ function RouteComponent() {
     onError: showErrorToast,
   })
 
-  const handlePrequeueSubmit = () => {
-    if (!validatePrequeuePositiveIntegers()) {
+  const handleSchedulerExtenderSubmit = () => {
+    if (!validateWaitingTolerance()) {
       return
     }
-    updatePrequeueMutation.mutate()
+    updateSchedulerExtenderMutation.mutate()
   }
 
-  const isPrequeueConfigPending = updatePrequeueMutation.isPending
+  const isSchedulerExtenderConfigPending = updateSchedulerExtenderMutation.isPending
 
   return (
-    <div className="space-y-6">
-      <WarningAlert
-        title={t('systemSetting.warning.title')}
-        description={t('systemSetting.warning.description')}
-      />
+    <Tabs
+      value={activeSection}
+      onValueChange={setActiveSection}
+      className="mx-auto w-full max-w-[1440px] gap-5"
+    >
+      <Card className="gap-4 shadow-none">
+        <CardHeader className="gap-4">
+          <div className="flex items-center gap-2">
+            <Settings2Icon className="text-primary size-5" />
+            <CardTitle>{t('navigation.platformSettings')}</CardTitle>
+          </div>
+          <CardDescription>{t('systemSetting.page.description')}</CardDescription>
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit">
+            {settingSections.map(({ icon: Icon, label, value }) => (
+              <TabsTrigger key={value} value={value} className="min-h-9 px-4">
+                <Icon />
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </CardHeader>
+        <CardContent>
+          <WarningAlert
+            className="grid-cols-[auto_1fr] items-center gap-x-2 gap-y-0 border-orange-500/30 bg-orange-500/5 py-2 [&_[data-slot=alert-description]]:col-start-2 [&_[data-slot=alert-title]]:col-start-1"
+            title={t('systemSetting.warning.title')}
+            description={t('systemSetting.warning.description')}
+          />
+        </CardContent>
+      </Card>
 
-      <Card>
+      <TabsContent
+        value="general"
+        forceMount
+        className="mt-0 space-y-4 data-[state=inactive]:hidden"
+      >
         <BasicSettings />
-      </Card>
+        <UserApprovalSettings />
+      </TabsContent>
 
-      <Card>
-        <LlmSettings
-          form={llmForm}
-          isPending={updateLLMMutation.isPending || resetLLMMutation.isPending}
-          onSubmit={handleLlmSubmit}
-          onReset={handleLlmReset}
-        />
+      <TabsContent value="ai" forceMount className="mt-0 space-y-4 data-[state=inactive]:hidden">
+        <Card>
+          <LlmSettings
+            form={llmForm}
+            isPending={updateLLMMutation.isPending || resetLLMMutation.isPending}
+            onSubmit={handleLlmSubmit}
+            onReset={handleLlmReset}
+          />
 
-        <GpuAnalysis
-          enabled={gpuStatusData?.enabled || false}
-          isPending={toggleGpuMutation.isPending || updateLLMMutation.isPending}
-          onToggle={handleGpuToggle}
-        />
-      </Card>
+          <GpuAnalysis
+            enabled={gpuStatusData?.enabled || false}
+            isPending={toggleGpuMutation.isPending || updateLLMMutation.isPending}
+            onToggle={handleGpuToggle}
+          />
+        </Card>
+        <AgentExecutionSettings />
+      </TabsContent>
 
-      <Card>
-        <PrequeueSettings
-          backfillEnabled={backfillEnabled}
-          queueQuotaEnabled={queueQuotaEnabled}
-          isPending={isPrequeueConfigPending}
-          waitingToleranceSeconds={prequeueWaitingToleranceSeconds}
-          activateTickerIntervalSeconds={activateTickerIntervalSeconds}
-          maxTotalActivationsPerRound={maxTotalActivationsPerRound}
-          prequeueCandidateSize={prequeueCandidateSize}
-          onBackfillEnabledChange={setBackfillEnabled}
-          onQueueQuotaEnabledChange={setQueueQuotaEnabled}
-          onWaitingToleranceSecondsChange={setPrequeueWaitingToleranceSeconds}
-          onActivateTickerIntervalSecondsChange={setActivateTickerIntervalSeconds}
-          onMaxTotalActivationsPerRoundChange={setMaxTotalActivationsPerRound}
-          onPrequeueCandidateSizeChange={setPrequeueCandidateSize}
-          onSubmit={handlePrequeueSubmit}
-        />
-      </Card>
+      <TabsContent
+        value="scheduling"
+        forceMount
+        className="mt-0 space-y-4 data-[state=inactive]:hidden"
+      >
+        <Card>
+          <SchedulerExtenderSettings
+            queueQuotaEnabled={queueQuotaEnabled}
+            schedulerExtenderEnabled={schedulerExtenderEnabled}
+            isPending={isSchedulerExtenderConfigPending}
+            waitingToleranceSeconds={waitingToleranceSeconds}
+            onQueueQuotaEnabledChange={setQueueQuotaEnabled}
+            onSchedulerExtenderEnabledChange={setSchedulerExtenderEnabled}
+            onWaitingToleranceSecondsChange={setWaitingToleranceSeconds}
+            onSubmit={handleSchedulerExtenderSubmit}
+          />
+        </Card>
 
-      <Card className="gap-0">
-        <PodBandwidthSettings
-          config={podBandwidthConfig}
-          isPending={updatePodBandwidthMutation.isPending}
-          isLoading={isPodBandwidthLoading}
-          isError={isPodBandwidthError}
-          onRetry={() => void refetchPodBandwidth()}
-          onSubmit={(config) => updatePodBandwidthMutation.mutateAsync(config)}
-        />
-      </Card>
+        <Card className="gap-0">
+          <PodBandwidthSettings
+            config={podBandwidthConfig}
+            isPending={updatePodBandwidthMutation.isPending}
+            isLoading={isPodBandwidthLoading}
+            isError={isPodBandwidthError}
+            onRetry={() => void refetchPodBandwidth()}
+            onSubmit={(config) => updatePodBandwidthMutation.mutateAsync(config)}
+          />
+        </Card>
+      </TabsContent>
 
-      <Card>
-        <ModelDownloadLimitSettings
-          config={modelDownloadLimitConfig}
-          isPending={updateModelDownloadLimitMutation.isPending}
-          isLoading={isModelDownloadLimitLoading}
-          isError={isModelDownloadLimitError}
-          onRetry={() => void refetchModelDownloadLimit()}
-          onSubmit={(config) => updateModelDownloadLimitMutation.mutateAsync(config)}
-        />
-      </Card>
+      <TabsContent
+        value="quotas"
+        forceMount
+        className="mt-0 space-y-4 data-[state=inactive]:hidden"
+      >
+        <LargeFileUploadSettings />
+        <Card>
+          <ModelDownloadLimitSettings
+            config={modelDownloadLimitConfig}
+            isPending={updateModelDownloadLimitMutation.isPending}
+            isLoading={isModelDownloadLimitLoading}
+            isError={isModelDownloadLimitError}
+            onRetry={() => void refetchModelDownloadLimit()}
+            onSubmit={(config) => updateModelDownloadLimitMutation.mutateAsync(config)}
+          />
+        </Card>
 
-      <Card>
-        <BillingSettings
-          status={billingStatusData}
-          isSaving={updateBillingMutation.isPending}
-          isResettingAll={resetAllBillingMutation.isPending}
-          isGrantingAllExtra={grantAllUsersExtraMutation.isPending}
-          onSave={(payload) => updateBillingMutation.mutate(payload)}
-          onResetAll={() => resetAllBillingMutation.mutate()}
-          onGrantAllExtra={(payload) => grantAllUsersExtraMutation.mutate(payload)}
-        />
-      </Card>
-    </div>
+        <Card>
+          <BillingSettings
+            status={billingStatusData}
+            isSaving={updateBillingMutation.isPending}
+            isResettingAll={resetAllBillingMutation.isPending}
+            isGrantingAllExtra={grantAllUsersExtraMutation.isPending}
+            onSave={(payload) => updateBillingMutation.mutate(payload)}
+            onResetAll={() => resetAllBillingMutation.mutate()}
+            onGrantAllExtra={(payload) => grantAllUsersExtraMutation.mutate(payload)}
+          />
+        </Card>
+      </TabsContent>
+    </Tabs>
   )
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/raids-lab/crater/internal/util"
 	"github.com/raids-lab/crater/pkg/constants"
 	"github.com/raids-lab/crater/pkg/crclient"
-	"github.com/raids-lab/crater/pkg/prequeuewatcher"
 )
 
 //nolint:gochecknoinits // This is the standard way to register a gin handler.
@@ -22,9 +21,8 @@ func init() {
 }
 
 type NodeMgr struct {
-	name            string
-	nodeClient      *crclient.NodeClient
-	prequeueWatcher *prequeuewatcher.PrequeueWatcher
+	name       string
+	nodeClient *crclient.NodeClient
 }
 
 // 接收 URI 中的参数
@@ -64,8 +62,7 @@ type NodeMark struct {
 
 func NewNodeMgr(conf *RegisterConfig) Manager {
 	return &NodeMgr{
-		name:            "nodes",
-		prequeueWatcher: conf.PrequeueWatcher,
+		name: "nodes",
 		nodeClient: &crclient.NodeClient{
 			Client:           conf.Client,
 			KubeClient:       conf.KubeClient,
@@ -114,7 +111,7 @@ func (mgr *NodeMgr) RegisterAdmin(g *gin.RouterGroup) {
 //	@Router			/v1/nodes [get]
 func (mgr *NodeMgr) ListNode(c *gin.Context) {
 	klog.Infof("Node List, url: %s", c.Request.URL)
-	nodes, err := mgr.nodeClient.ListNodes(c)
+	nodes, err := mgr.nodeClient.ListNodes(c, util.AccountTolerations(util.GetToken(c))...)
 	if err != nil {
 		resputil.Error(c, fmt.Sprintf("list nodes failed, err %v", err), resputil.NotSpecified)
 		return
@@ -213,9 +210,6 @@ func (mgr *NodeMgr) UpdateNodeunschedule(c *gin.Context) {
 		})
 		return
 	}
-	if wasUnschedulable && mgr.prequeueWatcher != nil {
-		mgr.prequeueWatcher.RequestFullScan()
-	}
 	RecordOperationLog(c, opType, urlReq.Name, constants.OpStatusSuccess, "", map[string]any{
 		"reason": bodyReq.Reason,
 	})
@@ -260,7 +254,7 @@ func (mgr *NodeMgr) GetPodsForNode(c *gin.Context) {
 // AdminGetPodsForNode godoc
 //
 //	@Summary		获取节点Pod信息（管理员）
-//	@Description	获取节点Pod信息，包含作业和用户信息
+//	@Description	获取节点Pod信息，匹配到 Crater 作业时包含 jobName、jobStatus、锁定状态和用户信息
 //	@Tags			Node
 //	@Accept			json
 //	@Produce		json
@@ -269,7 +263,7 @@ func (mgr *NodeMgr) GetPodsForNode(c *gin.Context) {
 //	@Success		200		{object}	resputil.Response[[]crclient.Pod]	"成功返回值描述"
 //	@Failure		400		{object}	resputil.Response[any]	"请求参数错误"
 //	@Failure		500		{object}	resputil.Response[any]	"其他错误"
-//	@Router			/admin/nodes/{name}/pods [get]
+//	@Router			/v1/admin/nodes/{name}/pods [get]
 func (mgr *NodeMgr) AdminGetPodsForNode(c *gin.Context) {
 	mgr.handleGetPods(c, mgr.nodeClient.AdminGetPodsForNode, "Admin Node List Pod")
 }

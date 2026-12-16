@@ -23,14 +23,22 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 
 import { cn } from '@/lib/utils'
 
-export const TimeDistance = ({ date, className }: { date?: string; className?: string }) => {
+export const TimeDistance = ({
+  date,
+  className,
+  addSuffix = true,
+}: {
+  date?: string
+  className?: string
+  addSuffix?: boolean
+}) => {
   const [timeDiff, setTimeDiff] = useState('')
   const [startTime, setStartTime] = useState<Date | null>(null)
   const { i18n } = useTranslation()
   const [locale, setLocale] = useState<Locale>(zhCN)
 
   useEffect(() => {
-    switch (i18n.language) {
+    switch (i18n.language.split(/[-_]/)[0].toLowerCase()) {
       case 'zh':
         setLocale(zhCN)
         break
@@ -58,7 +66,7 @@ export const TimeDistance = ({ date, className }: { date?: string; className?: s
     const updateTimeDiff = () => {
       const timeDifference = formatDistanceToNow(time, {
         locale,
-        addSuffix: true,
+        addSuffix,
       })
       // Strip approximate prefixes, but preserve phrases without digits (for
       // example, "less than a minute ago") so recent times never render blank.
@@ -69,7 +77,7 @@ export const TimeDistance = ({ date, className }: { date?: string; className?: s
     updateTimeDiff()
     const timer = setInterval(updateTimeDiff, 10000)
     return () => clearInterval(timer)
-  }, [date, locale])
+  }, [date, locale, addSuffix])
 
   if (!startTime) {
     return null

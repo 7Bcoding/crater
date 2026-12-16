@@ -11,7 +11,7 @@
 在以下情况完成后，应按本文档进行 review：
 
 - 新增或修改命令、flag、位置参数、输出、错误、退出码或交互行为。
-- 修改 `internal/api`、`internal/state`、`internal/credential`、`internal/output`、`internal/completion`、`internal/i18n` 等影响多个命令的公共模块。
+- 修改 `internal/api`、`internal/state`、`internal/session`、`internal/output`、`internal/completion`、`internal/i18n` 等影响多个命令的公共模块。
 - 新增或修改快照测试、测试沙箱、golden 文件或 Makefile 测试入口。
 - 新增或修改 `cli/skills/`、`cli/skill-template/` 或面向 AI Agent 的调用说明。
 - 执行阶段性开发收尾，即使改动看似只在一个命令域内。
@@ -50,7 +50,11 @@
 - 无位置参数的命令必须显式拒绝多余位置参数，不能让 Cobra 默认静默忽略；有位置参数的命令必须校验数量和含义，并与 `COMMANDS.md` 一致。
 - `api_error` 的错误码、HTTP 档位与 context 字段应与 `SPEC.md`「api_error 与 HTTP」一致。
 - 成功 JSON 的 `data` 字段只能包含 `COMMANDS.md` 对应命令章节允许的键，且不得泄漏 token、密码等敏感信息。
-- CLI 所用 API 发生变化时，确认 PR 按根 `CONTRIBUTING.md` 明确记录 `APIVersion` 与 `MinSupportedBackendAPIVersion` 的调整决定；当前版本由后端与 CLI 同步维护，最低版本只在无回退路径的强依赖出现时提升，二者不能机械联动。
+- 检查命令别名是否复用正确的处理入口。普通下载与管理员下载使用不同的 API 调用链时，应分别核对筛选、分页、summary 和兼容错误语义。
+- 检查分页聚合失败时的命令级输出，确认退出码、错误 category、错误 code、stderr 格式和 stdout 空结果，并确认没有部分成功 JSON。
+- 检查操作日志等特殊逻辑分页命令是否被错误套用公共 `--page-size` 或 `--all-pages` 参数。
+- 确认 PR 按根 `CONTRIBUTING.md` 记录共享 `APIVersion` 和双方最低支持版本的决定。检查新增及受影响的公开命令和选项能否在声明兼容的旧版本上按约定完成操作。兼容性检查通过后，用户在常规排障中应能排除 API 版本不匹配。
+- 接口形式未变时也检查实际用户影响：新增 CLI 用户可感知的错误类型、作业类型，或改变对外处理语义，使旧 CLI 可能缺失重要信息或误解结果时须提升共享 `APIVersion`；修复小 bug、纠正原本错误逻辑或恢复预期行为，以及不影响 CLI 用户的内部调整，通常不提升，不机械地要求每次后端修改都升版本。
 - 确认 `User-Agent` 与 `X-Crater-API-Version` 只作诊断，后端没有据此拦截或切换响应；普通业务命令不自动握手，只有 `crater compatibility` 显式诊断，并在版本范围不兼容或握手接口 404 时稳定返回 `ERR_API_VERSION_MISMATCH`。接口明确报告的 `0` 应作为前契约旧版本参与比较并输出完整诊断，不能与字段缺失混为泛化的非法响应；404 的 `0` 占位仍显示未知。后端产品版本、短提交 SHA、构建类型和构建时间必须在普通与 JSON 输出中稳定展示，但只作诊断，缺失时显示未知且不得改变兼容性状态。人类可读提示须分段列出具体失败条件、双方当前和最低支持版本，以及可继续使用的风险说明；不得把业务错误优先归因于版本不兼容，应先提示排查该操作的报错、输入、配置、认证、网络、平台状态和 CLI 缺陷，仅在排除这些原因后才按方向把升级或降级 CLI 作为最后手段。CLI 低于后端要求则升级，后端低于 CLI 要求或接口 404 则降级，两项限制同时不满足则说明方向冲突并要求向管理员确认匹配版本。404 的特殊映射不得影响其他命令，且 context 必须保留原始 `http_status` 与 `msg`。
 
 ### 3. 输出与错误实现
@@ -64,14 +68,14 @@
 
 ### 4. 外部访问与模块边界
 
-- `cmd/` 负责命令编排、flag 读取、成功输出与错误返回，不应散落 HTTP path、Keyring 细节、状态文件路径或自定义 JSON 编码。
+- `cmd/` 负责命令编排、flag 读取、成功输出与错误返回，不应散落 HTTP path、状态文件路径或自定义 JSON 编码。
 - `internal/api` 只处理 HTTP 与 API 语义，不应输出 stdout/stderr、调用 i18n 或构造 `*clierror.Error`。
 - `internal/output` 负责渲染，不负责业务判断或进程退出。
 - 访问 Crater 后端应通过 `internal/api` 的客户端、path 常量与领域方法；review 时应留意是否出现临时 HTTP client、手写 URL path、重复 DTO 或绕过统一错误类型的实现。
 - 对依赖后端的命令，应确认对应后端版本真实支持该 API 和语义，请求中的 flag、query、body 字段确实被后端消费，展示给用户的信息来自有效后端响应或明确的本地状态来源。
 - 读写本地状态应通过统一的 session/state 入口；不应在命令代码里直接拼配置目录、读写 `state.json`，或绕开测试沙箱。
-- 读写 token、密码等敏感凭据应通过 `internal/credential` 或现有 session 抽象；不应在命令代码、测试或 golden 中暴露 token 明文，也不应直接调用 Keyring 库绕过封装。
-- 测试或补全路径中的网络、存储与凭据访问应遵守 sandbox 和快路径约束；新增访问点需要确认不会触达真实 HOME、真实 Keyring 或真实网络。
+- 读写 token、密码等敏感凭据应通过 `internal/session`；命令成功/错误 JSON、人类可读输出、测试与 golden 不得暴露 `state.json` 中的 token 明文。序列化 `AuthInfo` 给用户看之前必须去掉 `token` 和 `refresh_token`。
+- 测试或补全路径中的网络、存储与凭据访问应遵守 sandbox 和快路径约束；新增访问点需要确认不会触达真实 HOME、真实 `state.json` 或真实网络。
 - 新增公共逻辑应放在既有职责匹配的包中；若需要改变边界，应同步更新 `ARCHITECTURE.md`。
 
 ### 5. 测试与可复现性
@@ -80,7 +84,7 @@
 - 新增纯逻辑、解析、筛选、映射、补全或 sandbox 行为时，应有对应单元测试或说明风险。
 - 阶段性开发收尾应确认已按 `SPEC.md`「快照测试」与 `cli/Makefile` 中定义的入口完成相应测试；若未运行，应说明原因与剩余风险。
 - golden 文件必须由规定命令生成，不得手工编辑；若 golden diff 很大，应确认是契约变化而不是环境漂移。
-- 快照测试不得依赖真实 HOME、真实 Keyring、真实网络、真实登录态或开发者本机状态；隔离要求见 `SPEC.md`「快照测试」与 `ARCHITECTURE.md`「测试沙箱」。
+- 快照测试不得依赖真实 HOME、真实 `state.json`、真实网络、真实登录态或开发者本机状态；隔离要求见 `SPEC.md`「快照测试」与 `ARCHITECTURE.md`「测试沙箱」。
 - Review golden 文件时应直接读取 `cli/testdata/snapshots/**/*.txtar`，不要只相信测试通过；重点检查 argv、stdout、stderr 与 exit 是否共同表达了预期契约。
 - Golden 输出应避免本机或运行时状态漂移，例如真实配置路径、登录身份、时间戳、live 集群记录或会随后端状态变化的文本。若命令展示状态字段，应使用确定性 fixture，并确认这些状态值属于命令契约而不是测试环境残留。
 - 对带 `--json` 的 golden 用例，stdout 或 stderr 中对应输出必须是合法 JSON，且不得混入提示语、表格、help 页面或其它装饰性文本。

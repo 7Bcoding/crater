@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"math"
+
 	"github.com/raids-lab/crater/cli/internal/api"
+	"github.com/raids-lab/crater/cli/internal/i18n"
 	"github.com/spf13/cobra"
 )
 
@@ -24,8 +27,8 @@ var adminSystemConfigLLMCmd = &cobra.Command{Use: "llm", Short: "Get LLM configu
 var adminSystemConfigGPUCmd = &cobra.Command{Use: "gpu-analysis", Short: "Get GPU analysis status", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 	return runRawRead(cmd, rawReadSpec{PayloadKey: "gpu_analysis", Path: api.AdminSysConfigPfx + "/gpu-analysis", Params: noParams, Table: printRawObject})
 }}
-var adminSystemConfigPrequeueCmd = &cobra.Command{Use: "prequeue", Short: "Get prequeue configuration", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-	return runRawRead(cmd, rawReadSpec{PayloadKey: "prequeue", Path: api.AdminSysConfigPfx + "/prequeue", Params: noParams, Table: printRawObject})
+var adminSystemConfigSchedulerExtenderCmd = &cobra.Command{Use: "scheduler-extender", Short: "Get scheduler extender configuration", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return runRawRead(cmd, rawReadSpec{PayloadKey: "scheduler_extender", Path: api.AdminSysConfigPfx + "/scheduler-extender", Params: noParams, Table: printRawObject})
 }}
 var adminQueueQuotasCmd = &cobra.Command{Use: "queue-quotas", Short: "List queue quotas", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 	return runRawRead(cmd, rawReadSpec{PayloadKey: "queue_quotas", Path: api.AdminQueueQuotasPfx, Params: noParams, Table: printRawObject})
@@ -42,20 +45,38 @@ var adminWhitelistCmd = &cobra.Command{Use: "whitelist", Short: "List operation 
 }}
 
 func runAdminOperationLogs(cmd *cobra.Command, _ []string) error {
+	page, _ := cmd.Flags().GetInt("page")
+	limit, _ := cmd.Flags().GetInt("limit")
+	var issues []usageIssue
+	if page < 1 {
+		issues = append(issues, invalidIssue("page", i18n.T("err_page_min")))
+	}
+	if limit < 1 {
+		issues = append(issues, invalidIssue("limit", i18n.T("err_page_size_range", math.MaxInt)))
+	}
+	if page > math.MaxInt/max(limit, 1) {
+		issues = append(issues, invalidIssue("page", i18n.T("err_page_overflow")))
+	}
+	if len(issues) > 0 {
+		return errUsageFromIssues(issues)
+	}
 	params := map[string]string{
-		"page":           getIntParam(cmd, "page"),
-		"limit":          getIntParam(cmd, "limit"),
 		"operator":       getStringParam(cmd, "operator"),
 		"operation_type": getStringParam(cmd, "operation-type"),
 		"target":         getStringParam(cmd, "target"),
 		"start_time":     getStringParam(cmd, "start-time"),
 		"end_time":       getStringParam(cmd, "end-time"),
 	}
-	return runRawRead(cmd, rawReadSpec{PayloadKey: "operation_logs", Path: api.AdminOperationLogs, Params: func(*cobra.Command) map[string]string { return params }, Table: printRawObject})
+	client, err := activeAPIClient()
+	if err != nil {
+		return err
+	}
+	data, err := client.GetOperationLogs(page, limit, params)
+	return writeRawReadResult("operation_logs", printRawObject, data, err)
 }
 
 func init() {
-	adminSystemConfigCmd.AddCommand(adminSystemConfigLLMCmd, adminSystemConfigGPUCmd, adminSystemConfigPrequeueCmd)
+	adminSystemConfigCmd.AddCommand(adminSystemConfigLLMCmd, adminSystemConfigGPUCmd, adminSystemConfigSchedulerExtenderCmd)
 	adminOperationLogsCmd.Flags().Int("page", 1, "Page number")
 	adminOperationLogsCmd.Flags().Int("limit", 20, "Page size")
 	adminOperationLogsCmd.Flags().String("operator", "", "Filter by operator")

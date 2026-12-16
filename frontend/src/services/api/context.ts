@@ -70,20 +70,13 @@ export interface JobResourceSummaryResp {
   accelerators: JobResourceSummaryAccelerator[]
 }
 
-export interface PrequeueFeatureStatusResp {
-  backfillEnabled: boolean
-}
-
-export const apiContextPrequeueStatus = () =>
-  apiV1Get<IResponse<PrequeueFeatureStatusResp>>('context/prequeue')
-
 export const apiContextBillingSummary = () =>
   apiV1Get<IResponse<BillingSummaryResp>>('context/billing/summary')
 
 export const apiContextJobResourceSummary = () =>
   apiV1Get<IResponse<JobResourceSummaryResp>>('context/job-resource-summary')
 
-export const apiContextUpdateUserAttributes = (data: IUserAttributes) =>
+export const apiContextUpdateUserAttributes = (data: Pick<IUserAttributes, 'avatar'>) =>
   apiV1Put<IResponse<string>>('context/attributes', data)
 
 // apiSendVerificationEmail,
@@ -97,3 +90,10 @@ export const apiVerifyEmailCode = (email: string, code: string) =>
     code,
     email,
   })
+
+export interface UserJobPermissions {
+  containerSysAdminEnabled: boolean
+}
+
+export const apiGetUserJobPermissions = () =>
+  apiV1Get<IResponse<UserJobPermissions>>('context/job-permissions')

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { t } from 'i18next'
 import { useAtomValue } from 'jotai'
@@ -36,17 +36,24 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 
+import { AgentActionButton } from '@/components/agent/agent-action-button'
+import { agentFormCapabilities } from '@/components/agent/form-capabilities'
+import { jupyterJobFormFields } from '@/components/agent/job-form-guidance'
+import {
+  defineAgentFormFields,
+  useAgentFormCapability,
+} from '@/components/agent/use-agent-form-capability'
+import { useAgentJobSubmission } from '@/components/agent/use-agent-job-submission'
 import { VolumeMountsCard } from '@/components/form/data-mount-form-field'
 import { EnvFormCard } from '@/components/form/env-form-field'
-import FormExportButton from '@/components/form/form-export-button'
-import FormImportButton from '@/components/form/form-import-button'
+import { FormConfigMenu } from '@/components/form/form-config-actions'
 import FormLabelMust from '@/components/form/form-label-must'
 import { ForwardFormCard } from '@/components/form/forward-form-field'
 import { ImageFormField } from '@/components/form/image-form-field'
 import { OtherOptionsFormCard } from '@/components/form/other-options-form-field'
 import { ResourceFormFields } from '@/components/form/resource-form-field'
-import { ScheduleTypeFormField } from '@/components/form/schedule-type-form-field'
 import { TemplateInfo } from '@/components/form/template-info'
+import { TensorboardLogDirFormField } from '@/components/form/tensorboard-log-dir-form-field'
 import { MetadataFormJupyter } from '@/components/form/types'
 import { CreateBillingBlockDialog } from '@/components/job/create-billing-block-dialog'
 import { JobSubmitButton } from '@/components/job/job-submit-button'
@@ -54,10 +61,10 @@ import { PublishConfigForm, publishValidateSearch } from '@/components/job/publi
 import CardTitle from '@/components/label/card-title'
 import PageTitle from '@/components/layout/page-title'
 
-import { apiContextPrequeueStatus } from '@/services/api/context'
-import { ScheduleType, apiJupyterCreate } from '@/services/api/vcjob'
+import { type ConfirmJobSubmission, apiJupyterCreate } from '@/services/api/vcjob'
 
 import { useJobCreateBillingBlockDialog } from '@/hooks/use-job-create-billing-block'
+import { useTemplateLoader } from '@/hooks/use-template-loader'
 
 import {
   NodeSelectorMode,
@@ -75,7 +82,7 @@ import {
   volumeMountsSchema,
 } from '@/utils/form'
 import { atomUserInfo } from '@/utils/store'
-import { showErrorToast } from '@/utils/toast'
+import { getDefaultTensorboardLogDir, withTensorboardLogDirEnv } from '@/utils/tensorboard'
 
 export const Route = createFileRoute('/portal/jobs/new/jupyter-job')({
   validateSearch: publishValidateSearch,
@@ -101,17 +108,23 @@ const JupyterMarkdown = `Jupyter 为用户提供交互式的 Web 实验环境，
 
 const formSchema = z.object({
   jobName: jobNameSchema,
+  sysAdminEnabled: z.boolean().default(false),
   task: taskSchema,
+  tensorboardLogDir: z
+    .string()
+    .refine((value) => value === '' || value.startsWith('/'), t('tensorboard.jobForm.absolutePath'))
+    .optional(),
   envs: envsSchema,
   volumeMounts: volumeMountsSchema,
   nodeSelector: nodeSelectorSchema,
-  alertEnabled: z.boolean().default(true),
+  alertEnabled: z.boolean().default(false),
   cpuPinningEnabled: z.boolean().default(false),
   forwards: forwardsSchema,
-  scheduleType: z.nativeEnum(ScheduleType).default(ScheduleType.Normal),
 })
 
 type FormSchema = z.infer<typeof formSchema>
+
+const agentFields = defineAgentFormFields<FormSchema>()(jupyterJobFormFields)
 
 const dataProcessor = (data: FormSchema) => {
   // 处理镜像字段兼容性
@@ -135,9 +148,6 @@ const dataProcessor = (data: FormSchema) => {
       enabled: false,
     }
   }
-  if (data.scheduleType === undefined) {
-    data.scheduleType = ScheduleType.Normal
-  }
   return data
 }
 
@@ -145,47 +155,49 @@ function RouteComponent() {
   const searchParams = Route.useSearch()
   const [envOpen, setEnvOpen] = useState(false)
   const [otherOpen, setOtherOpen] = useState(true)
-  const queryClient = useQueryClient()
   const user = useAtomValue(atomUserInfo)
   const navigate = Route.useNavigate()
-  const { data: prequeueStatusData } = useQuery({
-    queryKey: ['context', 'prequeue'],
-    queryFn: () => apiContextPrequeueStatus().then((res) => res.data),
-  })
-  const isBackfillEnabled = prequeueStatusData?.backfillEnabled ?? false
   const { billingBlockDialogOpen, setBillingBlockDialogOpen, handleJobCreateError } =
     useJobCreateBillingBlockDialog()
 
-  const { mutate: createTask, isPending } = useMutation({
-    mutationFn: (values: FormSchema) => {
-      return apiJupyterCreate({
-        name: values.jobName,
-        resource: convertToResourceList(values.task.resource),
-        image: values.task.image,
-        volumeMounts: values.volumeMounts,
-        envs: values.envs,
-        alertEnabled: values.alertEnabled,
-        cpuPinningEnabled: values.cpuPinningEnabled,
-        selectors: buildNodeSelectors(values.nodeSelector),
-        template: exportToJsonString(MetadataFormJupyter, values),
-        forwards: values.forwards,
-        scheduleType: isBackfillEnabled ? values.scheduleType : ScheduleType.Normal,
-      })
-    },
-    onSuccess: async (_, { jobName }) => {
-      await new Promise((resolve) => setTimeout(resolve, 500)).then(() =>
-        queryClient.invalidateQueries({ queryKey: ['job'] })
+  const jobSubmission = useAgentJobSubmission({
+    handleJobCreateError,
+    interactive: true,
+    afterCreate: () => navigate({ to: '/portal/jobs/inter' }),
+  })
+  const {
+    mutateAsync: createTask,
+    isPending,
+    status,
+    error,
+  } = useMutation({
+    ...jobSubmission.callbacks,
+    mutationFn: ({
+      values,
+      confirmation,
+    }: {
+      values: FormSchema
+      confirmation?: ConfirmJobSubmission
+    }) => {
+      const defaultLogDir = getDefaultTensorboardLogDir(`/home/${user?.name ?? ''}`)
+      const tensorboardLogDir = values.tensorboardLogDir?.trim() || defaultLogDir
+
+      return apiJupyterCreate(
+        {
+          name: values.jobName,
+          sysAdminEnabled: values.sysAdminEnabled,
+          resource: convertToResourceList(values.task.resource),
+          image: values.task.image,
+          volumeMounts: values.volumeMounts,
+          envs: withTensorboardLogDirEnv(values.envs, tensorboardLogDir),
+          alertEnabled: values.alertEnabled,
+          cpuPinningEnabled: values.cpuPinningEnabled,
+          selectors: buildNodeSelectors(values.nodeSelector),
+          template: exportToJsonString(MetadataFormJupyter, values),
+          forwards: values.forwards,
+        },
+        confirmation
       )
-      toast.success(`作业 ${jobName} 创建成功`)
-      navigate({
-        to: '/portal/jobs/inter',
-      })
-    },
-    onError: (error) => {
-      if (handleJobCreateError(error)) {
-        return
-      }
-      showErrorToast(error)
     },
   })
 
@@ -193,6 +205,7 @@ function RouteComponent() {
     resolver: zodResolver(formSchema),
     defaultValues: {
       jobName: '',
+      sysAdminEnabled: false,
       task: {
         taskName: 'training',
         replicas: 1,
@@ -213,11 +226,11 @@ function RouteComponent() {
           mountPath: `/home/${user?.name}`,
         },
       ],
+      tensorboardLogDir: '',
       forwards: [],
       envs: [],
-      alertEnabled: true,
+      alertEnabled: false,
       cpuPinningEnabled: false,
-      scheduleType: ScheduleType.Normal,
       nodeSelector: {
         enable: false,
         mode: NodeSelectorMode.Include,
@@ -231,13 +244,37 @@ function RouteComponent() {
     control: form.control,
   })
 
-  const onSubmit = (values: FormSchema) => {
-    // Do something with the form values.
-    // ✅ This will be type-safe and validated.
-    if (isPending) {
-      toast.info('请勿重复提交')
-      return
-    }
+  const template = useTemplateLoader({
+    form,
+    searchParams,
+    metadata: MetadataFormJupyter,
+    dataProcessor,
+    onSuccess: (data) => {
+      if (data.envs.length > 0) setEnvOpen(true)
+      if (data.nodeSelector.enable || data.alertEnabled) setOtherOpen(true)
+    },
+  })
+
+  useAgentFormCapability({
+    capability: agentFormCapabilities.jupyterJob,
+    fields: agentFields,
+    form,
+    submission: { status, error },
+    submitAdapter: searchParams.fromJob
+      ? {
+          sourceJob: searchParams.fromJob,
+          loadId: template.requestId,
+          status: template.status,
+          isReady: template.isReady,
+          baseline: template.baseline,
+          retry: template.retry,
+          validate: (values) => validateJobSubmit(values),
+          submit: (values, confirmation) => onSubmit(values, confirmation),
+        }
+      : undefined,
+  })
+
+  const validateJobSubmit = (values: FormSchema) => {
     if (
       values.task.resource.gpu.count > 0 &&
       values.task.resource.cpu <= 2 &&
@@ -255,9 +292,19 @@ function RouteComponent() {
         type: 'manual',
         message: '请增加内存大小',
       })
+      return false
+    }
+    return true
+  }
+
+  const onSubmit = (values: FormSchema, confirmation?: ConfirmJobSubmission) => {
+    if (!template.isReady()) return
+    if (isPending) {
+      toast.info('请勿重复提交')
       return
     }
-    createTask(values)
+    if (!validateJobSubmit(values)) return
+    return jobSubmission.manageJobSubmission(() => createTask({ values, confirmation }))
   }
 
   return (
@@ -268,17 +315,29 @@ function RouteComponent() {
       />
       <Form {...form}>
         <form
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit((values) => {
+            void onSubmit(values)?.catch(() => undefined)
+          })}
           className="grid items-start gap-4 md:gap-6 lg:grid-cols-3"
         >
           <PageTitle
+            wrapActions
             title="新建 Jupyter Lab"
             description="提供交互式的 Web 实验环境，可用于代码调试"
             className="lg:col-span-3"
             tipContent={`版本 ${MetadataFormJupyter.version}`}
           >
             <div className="items-centor flex w-full flex-wrap justify-start gap-2 sm:w-fit sm:flex-nowrap sm:justify-end sm:gap-3">
-              <FormImportButton
+              <AgentActionButton
+                context={{
+                  action: 'assist-form',
+                  title: 'Jupyter 作业辅助填写',
+                  prompt: '说明用途、镜像和资源需求，Agent 将生成可确认的表单修改建议。',
+                  route: agentFormCapabilities.jupyterJob.route,
+                  capabilityId: agentFormCapabilities.jupyterJob.id,
+                }}
+              />
+              <FormConfigMenu
                 metadata={MetadataFormJupyter}
                 dataProcessor={dataProcessor}
                 form={form}
@@ -291,13 +350,12 @@ function RouteComponent() {
                   }
                 }}
               />
-              <FormExportButton metadata={MetadataFormJupyter} form={form} />
               <PublishConfigForm
                 config={MetadataFormJupyter}
                 configform={form}
                 fromTemplate={searchParams.fromTemplate}
               />
-              <JobSubmitButton isLoading={isPending} />
+              <JobSubmitButton isLoading={isPending} disabled={template.status !== 'ready'} />
             </div>
           </PageTitle>
           <div className="flex flex-col gap-4 md:gap-6 lg:col-span-2">
@@ -337,37 +395,35 @@ function RouteComponent() {
                     vgpuEnabled: 'task.resource.vgpu.enabled',
                     vgpuModels: 'task.resource.vgpu.models',
                   }}
-                  scheduleTypePath={isBackfillEnabled ? 'scheduleType' : undefined}
                 />
                 <ImageFormField form={form} name="task.image" />
-                {isBackfillEnabled && <ScheduleTypeFormField form={form} name="scheduleType" />}
+                <FormField
+                  control={form.control}
+                  name="tensorboardLogDir"
+                  render={({ field }) => {
+                    const defaultPath = getDefaultTensorboardLogDir(
+                      `/home/${user?.name ?? '<user>'}`,
+                      '<unique-job-name>'
+                    )
+
+                    return (
+                      <TensorboardLogDirFormField
+                        defaultPath={defaultPath}
+                        inputProps={{ ...field, value: field.value ?? '' }}
+                      />
+                    )
+                  }}
+                />
               </CardContent>
             </Card>
-            <TemplateInfo
-              form={form}
-              metadata={MetadataFormJupyter}
-              searchParams={searchParams}
-              uiStateUpdaters={[
-                {
-                  condition: (data) => data.envs.length > 0,
-                  setter: setEnvOpen,
-                  value: true,
-                },
-                {
-                  condition: (data) => data.nodeSelector.enable || data.alertEnabled,
-                  setter: setOtherOpen,
-                  value: true,
-                },
-              ]}
-              dataProcessor={dataProcessor}
-              defaultMarkdown={JupyterMarkdown}
-            />
+            <TemplateInfo template={template} defaultMarkdown={JupyterMarkdown} />
           </div>
           <div className="flex flex-col gap-4 md:gap-6">
             <VolumeMountsCard form={form} />
             <ForwardFormCard form={form} />
             <EnvFormCard form={form} open={envOpen} setOpen={setEnvOpen} />
             <OtherOptionsFormCard
+              sysAdminEnabledPath="sysAdminEnabled"
               form={form}
               alertEnabledPath="alertEnabled"
               cpuPinningEnabledPath="cpuPinningEnabled"

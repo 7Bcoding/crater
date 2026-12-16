@@ -16,7 +16,6 @@ import (
 	"github.com/raids-lab/crater/pkg/crclient"
 	"github.com/raids-lab/crater/pkg/cronjob"
 	"github.com/raids-lab/crater/pkg/monitor"
-	"github.com/raids-lab/crater/pkg/prequeuewatcher"
 )
 
 // ConfigInitializer 封装配置初始化逻辑
@@ -58,6 +57,14 @@ func (ci *ConfigInitializer) LoadDebugEnvironment() error {
 		ci.backendConfig.Port = ":" + be
 	}
 
+	if ex := os.Getenv("CRATER_SCHED_EX_PORT"); ex != "" {
+		if ex[0] == ':' {
+			ci.backendConfig.SchedulerExtenderPort = ex
+		} else {
+			ci.backendConfig.SchedulerExtenderPort = ":" + ex
+		}
+	}
+
 	return nil
 }
 
@@ -87,12 +94,16 @@ func (ci *ConfigInitializer) InitializeRegisterConfig() (*handler.RegisterConfig
 }
 
 // SetupManagerDependencies 设置管理器依赖项
-func (ci *ConfigInitializer) SetupManagerDependencies(registerConfig *handler.RegisterConfig, mgr ctrl.Manager) {
+func (ci *ConfigInitializer) SetupManagerDependencies(registerConfig *handler.RegisterConfig, mgr ctrl.Manager) error {
 	registerConfig.Client = mgr.GetClient()
+	registerConfig.APIReader = mgr.GetAPIReader()
 
 	registerConfig.ConfigService = service.NewConfigService(query.Q)
+	registerConfig.AgentConfigService = service.NewAgentConfigService(query.GetDB(), registerConfig.ConfigService)
+	registerConfig.AgentConversationService = service.NewAgentConversationService(query.GetDB())
 	registerConfig.BillingService = service.NewBillingService(query.Q)
-	registerConfig.PrequeueService = service.NewPrequeueService(query.Q, registerConfig.ConfigService)
+	registerConfig.StatisticsService = service.NewStatisticsService(query.Q)
+	registerConfig.QueueQuotaService = service.NewQueueQuotaService(query.Q, registerConfig.ConfigService)
 	registerConfig.UserBanService = service.NewUserBanService(query.Q)
 
 	registerConfig.GpuAnalysisService = service.NewGpuAnalysisService(
@@ -109,23 +120,19 @@ func (ci *ConfigInitializer) SetupManagerDependencies(registerConfig *handler.Re
 		registerConfig.PrometheusClient,
 		registerConfig.GpuAnalysisService,
 		registerConfig.BillingService,
+		registerConfig.StatisticsService,
 	)
 
 	registerConfig.ConfigService.SetCronJobManager(registerConfig.CronJobManager)
 	registerConfig.BillingService.SetCronJobManager(registerConfig.CronJobManager)
 
-	go registerConfig.CronJobManager.SyncCronJob()
+	if !ci.backendConfig.DisableBackgroundWorkers {
+		if err := mgr.Add(registerConfig.CronJobManager); err != nil {
+			return fmt.Errorf("unable to add cron job scheduler: %w", err)
+		}
+	}
 
 	// 初始化 ServiceManager
-	serviceManager := crclient.NewServiceManager(mgr.GetClient(), registerConfig.KubeClient)
-	registerConfig.ServiceManager = serviceManager
-
-	registerConfig.PrequeueWatcher = prequeuewatcher.New(
-		query.Q,
-		registerConfig.PrequeueService,
-		registerConfig.ConfigService,
-		mgr.GetClient(),
-		registerConfig.KubeClient,
-		serviceManager,
-	)
+	registerConfig.ServiceManager = crclient.NewServiceManager(mgr.GetClient(), registerConfig.KubeClient)
+	return nil
 }

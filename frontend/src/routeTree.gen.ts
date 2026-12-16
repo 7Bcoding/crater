@@ -19,25 +19,32 @@ import { Route as PortalUsersRouteRouteImport } from './routes/portal/users/rout
 import { Route as PortalTemplatesRouteRouteImport } from './routes/portal/templates/route'
 import { Route as PortalOverviewRouteRouteImport } from './routes/portal/overview/route'
 import { Route as PortalMoreRouteRouteImport } from './routes/portal/more/route'
+import { Route as PortalDeploymentsRouteRouteImport } from './routes/portal/deployments/route'
 import { Route as PortalAccountRouteRouteImport } from './routes/portal/account/route'
 import { Route as AdminUsersRouteRouteImport } from './routes/admin/users/route'
+import { Route as AdminStorageRouteRouteImport } from './routes/admin/storage/route'
 import { Route as AdminStatisticsRouteRouteImport } from './routes/admin/statistics/route'
 import { Route as AdminJobsRouteRouteImport } from './routes/admin/jobs/route'
 import { Route as AdminGpuAnalysisRouteRouteImport } from './routes/admin/gpu-analysis/route'
+import { Route as AdminDeploymentsRouteRouteImport } from './routes/admin/deployments/route'
 import { Route as AdminDataRouteRouteImport } from './routes/admin/data/route'
 import { Route as AdminAccountsRouteRouteImport } from './routes/admin/accounts/route'
 import { Route as PortalUsersIndexRouteImport } from './routes/portal/users/index'
 import { Route as PortalTemplatesIndexRouteImport } from './routes/portal/templates/index'
 import { Route as PortalOverviewIndexRouteImport } from './routes/portal/overview/index'
 import { Route as PortalMoreIndexRouteImport } from './routes/portal/more/index'
+import { Route as PortalDeploymentsIndexRouteImport } from './routes/portal/deployments/index'
 import { Route as AdminUsersIndexRouteImport } from './routes/admin/users/index'
+import { Route as AdminStorageIndexRouteImport } from './routes/admin/storage/index'
 import { Route as AdminStatisticsIndexRouteImport } from './routes/admin/statistics/index'
 import { Route as AdminOperationLogsIndexRouteImport } from './routes/admin/operation-logs/index'
 import { Route as AdminMoreIndexRouteImport } from './routes/admin/more/index'
 import { Route as AdminJobsIndexRouteImport } from './routes/admin/jobs/index'
 import { Route as AdminGpuAnalysisIndexRouteImport } from './routes/admin/gpu-analysis/index'
+import { Route as AdminDeploymentsIndexRouteImport } from './routes/admin/deployments/index'
 import { Route as AdminDataIndexRouteImport } from './routes/admin/data/index'
 import { Route as AdminCronjobsIndexRouteImport } from './routes/admin/cronjobs/index'
+import { Route as AdminAgentIndexRouteImport } from './routes/admin/agent/index'
 import { Route as AdminAccountsIndexRouteImport } from './routes/admin/accounts/index'
 import { Route as PortalUsersNameRouteImport } from './routes/portal/users/$name'
 import { Route as PortalOverviewNodeRouteImport } from './routes/portal/overview/$node'
@@ -47,6 +54,7 @@ import { Route as PortalMonitorNetworkRouteImport } from './routes/portal/monito
 import { Route as PortalMonitorIdleRouteImport } from './routes/portal/monitor/idle'
 import { Route as PortalMonitorGpuRouteImport } from './routes/portal/monitor/gpu'
 import { Route as PortalFilesSplatRouteImport } from './routes/portal/files/$'
+import { Route as PortalDeploymentsNewRouteImport } from './routes/portal/deployments/new'
 import { Route as PortalAccountStatisticsRouteImport } from './routes/portal/account/statistics'
 import { Route as PortalAccountMemberRouteImport } from './routes/portal/account/member'
 import { Route as IngressWebideNameRouteImport } from './routes/ingress/webide.$name'
@@ -58,35 +66,43 @@ import { Route as AdminMonitorIdleRouteImport } from './routes/admin/monitor/idl
 import { Route as AdminMonitorGpuRouteImport } from './routes/admin/monitor/gpu'
 import { Route as AdminJobsNameRouteImport } from './routes/admin/jobs/$name'
 import { Route as AdminFilesSplatRouteImport } from './routes/admin/files/$'
+import { Route as AdminDataIdleRouteImport } from './routes/admin/data/idle'
 import { Route as AdminDataIdRouteImport } from './routes/admin/data/$id'
 import { Route as AdminAccountsIdRouteImport } from './routes/admin/accounts/$id'
 import { Route as PortalMoreOrdersRouteRouteImport } from './routes/portal/more/orders/route'
 import { Route as PortalJobsNewRouteRouteImport } from './routes/portal/jobs/new/route'
 import { Route as PortalJobsDetailRouteRouteImport } from './routes/portal/jobs/detail/route'
 import { Route as PortalEnvRegistryRouteRouteImport } from './routes/portal/env/registry/route'
+import { Route as PortalDeploymentsNameRouteRouteImport } from './routes/portal/deployments/$name/route'
 import { Route as PortalDataModelsRouteRouteImport } from './routes/portal/data/models/route'
 import { Route as PortalDataDatasetsRouteRouteImport } from './routes/portal/data/datasets/route'
 import { Route as PortalDataBlocksRouteRouteImport } from './routes/portal/data/blocks/route'
 import { Route as AdminMoreOrdersRouteRouteImport } from './routes/admin/more/orders/route'
 import { Route as AdminEnvRegistryRouteRouteImport } from './routes/admin/env/registry/route'
+import { Route as AdminDeploymentsNameRouteRouteImport } from './routes/admin/deployments/$name/route'
 import { Route as AdminClusterResourcesRouteRouteImport } from './routes/admin/cluster/resources/route'
 import { Route as AdminClusterNodesRouteRouteImport } from './routes/admin/cluster/nodes/route'
 import { Route as PortalMoreOrdersIndexRouteImport } from './routes/portal/more/orders/index'
+import { Route as PortalJobsTensorboardIndexRouteImport } from './routes/portal/jobs/tensorboard/index'
 import { Route as PortalJobsInterIndexRouteImport } from './routes/portal/jobs/inter/index'
 import { Route as PortalJobsCustomIndexRouteImport } from './routes/portal/jobs/custom/index'
+import { Route as PortalFilesUploadTasksIndexRouteImport } from './routes/portal/files/upload-tasks/index'
 import { Route as PortalEnvRegistryIndexRouteImport } from './routes/portal/env/registry/index'
 import { Route as PortalEnvImagesIndexRouteImport } from './routes/portal/env/images/index'
+import { Route as PortalDeploymentsNameIndexRouteImport } from './routes/portal/deployments/$name/index'
 import { Route as PortalDataModelsIndexRouteImport } from './routes/portal/data/models/index'
 import { Route as PortalDataDatasetsIndexRouteImport } from './routes/portal/data/datasets/index'
 import { Route as PortalDataBlocksIndexRouteImport } from './routes/portal/data/blocks/index'
 import { Route as AdminMoreOrdersIndexRouteImport } from './routes/admin/more/orders/index'
 import { Route as AdminEnvRegistryIndexRouteImport } from './routes/admin/env/registry/index'
 import { Route as AdminEnvImagesIndexRouteImport } from './routes/admin/env/images/index'
+import { Route as AdminDeploymentsNameIndexRouteImport } from './routes/admin/deployments/$name/index'
 import { Route as AdminClusterResourcesIndexRouteImport } from './routes/admin/cluster/resources/index'
 import { Route as AdminClusterNodesIndexRouteImport } from './routes/admin/cluster/nodes/index'
 import { Route as PortalMoreOrdersIdRouteImport } from './routes/portal/more/orders/$id'
 import { Route as PortalJobsNewWebideJobRouteImport } from './routes/portal/jobs/new/webide-job'
 import { Route as PortalJobsNewTensorflowPsJobRouteImport } from './routes/portal/jobs/new/tensorflow-ps-job'
+import { Route as PortalJobsNewTensorboardRouteImport } from './routes/portal/jobs/new/tensorboard'
 import { Route as PortalJobsNewSingleJobRouteImport } from './routes/portal/jobs/new/single-job'
 import { Route as PortalJobsNewSeacsJobRouteImport } from './routes/portal/jobs/new/seacs-job'
 import { Route as PortalJobsNewPytorchDdpJobRouteImport } from './routes/portal/jobs/new/pytorch-ddp-job'
@@ -94,7 +110,9 @@ import { Route as PortalJobsNewJupyterJobRouteImport } from './routes/portal/job
 import { Route as PortalJobsNewEmiasJupyterJobRouteImport } from './routes/portal/jobs/new/emias-jupyter-job'
 import { Route as PortalJobsNewEmiasJobRouteImport } from './routes/portal/jobs/new/emias-job'
 import { Route as PortalJobsDetailNameRouteImport } from './routes/portal/jobs/detail/$name'
+import { Route as PortalFilesUploadTasksIdRouteImport } from './routes/portal/files/upload-tasks/$id'
 import { Route as PortalEnvRegistryNameRouteImport } from './routes/portal/env/registry/$name'
+import { Route as PortalDeploymentsNameEditRouteImport } from './routes/portal/deployments/$name/edit'
 import { Route as PortalDataModelsIdRouteImport } from './routes/portal/data/models/$id'
 import { Route as PortalDataDatasetsIdRouteImport } from './routes/portal/data/datasets/$id'
 import { Route as PortalDataBlocksIdRouteImport } from './routes/portal/data/blocks/$id'
@@ -156,6 +174,11 @@ const PortalMoreRouteRoute = PortalMoreRouteRouteImport.update({
   path: '/more',
   getParentRoute: () => PortalRouteRoute,
 } as any)
+const PortalDeploymentsRouteRoute = PortalDeploymentsRouteRouteImport.update({
+  id: '/deployments',
+  path: '/deployments',
+  getParentRoute: () => PortalRouteRoute,
+} as any)
 const PortalAccountRouteRoute = PortalAccountRouteRouteImport.update({
   id: '/account',
   path: '/account',
@@ -164,6 +187,11 @@ const PortalAccountRouteRoute = PortalAccountRouteRouteImport.update({
 const AdminUsersRouteRoute = AdminUsersRouteRouteImport.update({
   id: '/users',
   path: '/users',
+  getParentRoute: () => AdminRouteRoute,
+} as any)
+const AdminStorageRouteRoute = AdminStorageRouteRouteImport.update({
+  id: '/storage',
+  path: '/storage',
   getParentRoute: () => AdminRouteRoute,
 } as any)
 const AdminStatisticsRouteRoute = AdminStatisticsRouteRouteImport.update({
@@ -179,6 +207,11 @@ const AdminJobsRouteRoute = AdminJobsRouteRouteImport.update({
 const AdminGpuAnalysisRouteRoute = AdminGpuAnalysisRouteRouteImport.update({
   id: '/gpu-analysis',
   path: '/gpu-analysis',
+  getParentRoute: () => AdminRouteRoute,
+} as any)
+const AdminDeploymentsRouteRoute = AdminDeploymentsRouteRouteImport.update({
+  id: '/deployments',
+  path: '/deployments',
   getParentRoute: () => AdminRouteRoute,
 } as any)
 const AdminDataRouteRoute = AdminDataRouteRouteImport.update({
@@ -211,10 +244,20 @@ const PortalMoreIndexRoute = PortalMoreIndexRouteImport.update({
   path: '/',
   getParentRoute: () => PortalMoreRouteRoute,
 } as any)
+const PortalDeploymentsIndexRoute = PortalDeploymentsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => PortalDeploymentsRouteRoute,
+} as any)
 const AdminUsersIndexRoute = AdminUsersIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => AdminUsersRouteRoute,
+} as any)
+const AdminStorageIndexRoute = AdminStorageIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminStorageRouteRoute,
 } as any)
 const AdminStatisticsIndexRoute = AdminStatisticsIndexRouteImport.update({
   id: '/',
@@ -241,6 +284,11 @@ const AdminGpuAnalysisIndexRoute = AdminGpuAnalysisIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AdminGpuAnalysisRouteRoute,
 } as any)
+const AdminDeploymentsIndexRoute = AdminDeploymentsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminDeploymentsRouteRoute,
+} as any)
 const AdminDataIndexRoute = AdminDataIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -249,6 +297,11 @@ const AdminDataIndexRoute = AdminDataIndexRouteImport.update({
 const AdminCronjobsIndexRoute = AdminCronjobsIndexRouteImport.update({
   id: '/cronjobs/',
   path: '/cronjobs/',
+  getParentRoute: () => AdminRouteRoute,
+} as any)
+const AdminAgentIndexRoute = AdminAgentIndexRouteImport.update({
+  id: '/agent/',
+  path: '/agent/',
   getParentRoute: () => AdminRouteRoute,
 } as any)
 const AdminAccountsIndexRoute = AdminAccountsIndexRouteImport.update({
@@ -295,6 +348,11 @@ const PortalFilesSplatRoute = PortalFilesSplatRouteImport.update({
   id: '/files/$',
   path: '/files/$',
   getParentRoute: () => PortalRouteRoute,
+} as any)
+const PortalDeploymentsNewRoute = PortalDeploymentsNewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => PortalDeploymentsRouteRoute,
 } as any)
 const PortalAccountStatisticsRoute = PortalAccountStatisticsRouteImport.update({
   id: '/statistics',
@@ -351,6 +409,11 @@ const AdminFilesSplatRoute = AdminFilesSplatRouteImport.update({
   path: '/files/$',
   getParentRoute: () => AdminRouteRoute,
 } as any)
+const AdminDataIdleRoute = AdminDataIdleRouteImport.update({
+  id: '/idle',
+  path: '/idle',
+  getParentRoute: () => AdminDataRouteRoute,
+} as any)
 const AdminDataIdRoute = AdminDataIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -381,6 +444,12 @@ const PortalEnvRegistryRouteRoute = PortalEnvRegistryRouteRouteImport.update({
   path: '/env/registry',
   getParentRoute: () => PortalRouteRoute,
 } as any)
+const PortalDeploymentsNameRouteRoute =
+  PortalDeploymentsNameRouteRouteImport.update({
+    id: '/$name',
+    path: '/$name',
+    getParentRoute: () => PortalDeploymentsRouteRoute,
+  } as any)
 const PortalDataModelsRouteRoute = PortalDataModelsRouteRouteImport.update({
   id: '/data/models',
   path: '/data/models',
@@ -406,6 +475,12 @@ const AdminEnvRegistryRouteRoute = AdminEnvRegistryRouteRouteImport.update({
   path: '/env/registry',
   getParentRoute: () => AdminRouteRoute,
 } as any)
+const AdminDeploymentsNameRouteRoute =
+  AdminDeploymentsNameRouteRouteImport.update({
+    id: '/$name',
+    path: '/$name',
+    getParentRoute: () => AdminDeploymentsRouteRoute,
+  } as any)
 const AdminClusterResourcesRouteRoute =
   AdminClusterResourcesRouteRouteImport.update({
     id: '/cluster/resources',
@@ -422,6 +497,12 @@ const PortalMoreOrdersIndexRoute = PortalMoreOrdersIndexRouteImport.update({
   path: '/',
   getParentRoute: () => PortalMoreOrdersRouteRoute,
 } as any)
+const PortalJobsTensorboardIndexRoute =
+  PortalJobsTensorboardIndexRouteImport.update({
+    id: '/jobs/tensorboard/',
+    path: '/jobs/tensorboard/',
+    getParentRoute: () => PortalRouteRoute,
+  } as any)
 const PortalJobsInterIndexRoute = PortalJobsInterIndexRouteImport.update({
   id: '/jobs/inter/',
   path: '/jobs/inter/',
@@ -432,6 +513,12 @@ const PortalJobsCustomIndexRoute = PortalJobsCustomIndexRouteImport.update({
   path: '/jobs/custom/',
   getParentRoute: () => PortalRouteRoute,
 } as any)
+const PortalFilesUploadTasksIndexRoute =
+  PortalFilesUploadTasksIndexRouteImport.update({
+    id: '/files/upload-tasks/',
+    path: '/files/upload-tasks/',
+    getParentRoute: () => PortalRouteRoute,
+  } as any)
 const PortalEnvRegistryIndexRoute = PortalEnvRegistryIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -442,6 +529,12 @@ const PortalEnvImagesIndexRoute = PortalEnvImagesIndexRouteImport.update({
   path: '/env/images/',
   getParentRoute: () => PortalRouteRoute,
 } as any)
+const PortalDeploymentsNameIndexRoute =
+  PortalDeploymentsNameIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => PortalDeploymentsNameRouteRoute,
+  } as any)
 const PortalDataModelsIndexRoute = PortalDataModelsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -472,6 +565,12 @@ const AdminEnvImagesIndexRoute = AdminEnvImagesIndexRouteImport.update({
   path: '/env/images/',
   getParentRoute: () => AdminRouteRoute,
 } as any)
+const AdminDeploymentsNameIndexRoute =
+  AdminDeploymentsNameIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AdminDeploymentsNameRouteRoute,
+  } as any)
 const AdminClusterResourcesIndexRoute =
   AdminClusterResourcesIndexRouteImport.update({
     id: '/',
@@ -497,6 +596,12 @@ const PortalJobsNewTensorflowPsJobRoute =
   PortalJobsNewTensorflowPsJobRouteImport.update({
     id: '/tensorflow-ps-job',
     path: '/tensorflow-ps-job',
+    getParentRoute: () => PortalJobsNewRouteRoute,
+  } as any)
+const PortalJobsNewTensorboardRoute =
+  PortalJobsNewTensorboardRouteImport.update({
+    id: '/tensorboard',
+    path: '/tensorboard',
     getParentRoute: () => PortalJobsNewRouteRoute,
   } as any)
 const PortalJobsNewSingleJobRoute = PortalJobsNewSingleJobRouteImport.update({
@@ -536,11 +641,23 @@ const PortalJobsDetailNameRoute = PortalJobsDetailNameRouteImport.update({
   path: '/$name',
   getParentRoute: () => PortalJobsDetailRouteRoute,
 } as any)
+const PortalFilesUploadTasksIdRoute =
+  PortalFilesUploadTasksIdRouteImport.update({
+    id: '/files/upload-tasks/$id',
+    path: '/files/upload-tasks/$id',
+    getParentRoute: () => PortalRouteRoute,
+  } as any)
 const PortalEnvRegistryNameRoute = PortalEnvRegistryNameRouteImport.update({
   id: '/$name',
   path: '/$name',
   getParentRoute: () => PortalEnvRegistryRouteRoute,
 } as any)
+const PortalDeploymentsNameEditRoute =
+  PortalDeploymentsNameEditRouteImport.update({
+    id: '/edit',
+    path: '/edit',
+    getParentRoute: () => PortalDeploymentsNameRouteRoute,
+  } as any)
 const PortalDataModelsIdRoute = PortalDataModelsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -602,11 +719,14 @@ export interface FileRoutesByFullPath {
   '/portal': typeof PortalRouteRouteWithChildren
   '/admin/accounts': typeof AdminAccountsRouteRouteWithChildren
   '/admin/data': typeof AdminDataRouteRouteWithChildren
+  '/admin/deployments': typeof AdminDeploymentsRouteRouteWithChildren
   '/admin/gpu-analysis': typeof AdminGpuAnalysisRouteRouteWithChildren
   '/admin/jobs': typeof AdminJobsRouteRouteWithChildren
   '/admin/statistics': typeof AdminStatisticsRouteRouteWithChildren
+  '/admin/storage': typeof AdminStorageRouteRouteWithChildren
   '/admin/users': typeof AdminUsersRouteRouteWithChildren
   '/portal/account': typeof PortalAccountRouteRouteWithChildren
+  '/portal/deployments': typeof PortalDeploymentsRouteRouteWithChildren
   '/portal/more': typeof PortalMoreRouteRouteWithChildren
   '/portal/overview': typeof PortalOverviewRouteRouteWithChildren
   '/portal/templates': typeof PortalTemplatesRouteRouteWithChildren
@@ -616,17 +736,20 @@ export interface FileRoutesByFullPath {
   '/portal/': typeof PortalIndexRoute
   '/admin/cluster/nodes': typeof AdminClusterNodesRouteRouteWithChildren
   '/admin/cluster/resources': typeof AdminClusterResourcesRouteRouteWithChildren
+  '/admin/deployments/$name': typeof AdminDeploymentsNameRouteRouteWithChildren
   '/admin/env/registry': typeof AdminEnvRegistryRouteRouteWithChildren
   '/admin/more/orders': typeof AdminMoreOrdersRouteRouteWithChildren
   '/portal/data/blocks': typeof PortalDataBlocksRouteRouteWithChildren
   '/portal/data/datasets': typeof PortalDataDatasetsRouteRouteWithChildren
   '/portal/data/models': typeof PortalDataModelsRouteRouteWithChildren
+  '/portal/deployments/$name': typeof PortalDeploymentsNameRouteRouteWithChildren
   '/portal/env/registry': typeof PortalEnvRegistryRouteRouteWithChildren
   '/portal/jobs/detail': typeof PortalJobsDetailRouteRouteWithChildren
   '/portal/jobs/new': typeof PortalJobsNewRouteRouteWithChildren
   '/portal/more/orders': typeof PortalMoreOrdersRouteRouteWithChildren
   '/admin/accounts/$id': typeof AdminAccountsIdRoute
   '/admin/data/$id': typeof AdminDataIdRoute
+  '/admin/data/idle': typeof AdminDataIdleRoute
   '/admin/files/$': typeof AdminFilesSplatRoute
   '/admin/jobs/$name': typeof AdminJobsNameRoute
   '/admin/monitor/gpu': typeof AdminMonitorGpuRoute
@@ -638,6 +761,7 @@ export interface FileRoutesByFullPath {
   '/ingress/webide/$name': typeof IngressWebideNameRoute
   '/portal/account/member': typeof PortalAccountMemberRoute
   '/portal/account/statistics': typeof PortalAccountStatisticsRoute
+  '/portal/deployments/new': typeof PortalDeploymentsNewRoute
   '/portal/files/$': typeof PortalFilesSplatRoute
   '/portal/monitor/gpu': typeof PortalMonitorGpuRoute
   '/portal/monitor/idle': typeof PortalMonitorIdleRoute
@@ -647,14 +771,18 @@ export interface FileRoutesByFullPath {
   '/portal/overview/$node': typeof PortalOverviewNodeRoute
   '/portal/users/$name': typeof PortalUsersNameRoute
   '/admin/accounts/': typeof AdminAccountsIndexRoute
+  '/admin/agent': typeof AdminAgentIndexRoute
   '/admin/cronjobs': typeof AdminCronjobsIndexRoute
   '/admin/data/': typeof AdminDataIndexRoute
+  '/admin/deployments/': typeof AdminDeploymentsIndexRoute
   '/admin/gpu-analysis/': typeof AdminGpuAnalysisIndexRoute
   '/admin/jobs/': typeof AdminJobsIndexRoute
   '/admin/more': typeof AdminMoreIndexRoute
   '/admin/operation-logs': typeof AdminOperationLogsIndexRoute
   '/admin/statistics/': typeof AdminStatisticsIndexRoute
+  '/admin/storage/': typeof AdminStorageIndexRoute
   '/admin/users/': typeof AdminUsersIndexRoute
+  '/portal/deployments/': typeof PortalDeploymentsIndexRoute
   '/portal/more/': typeof PortalMoreIndexRoute
   '/portal/overview/': typeof PortalOverviewIndexRoute
   '/portal/templates/': typeof PortalTemplatesIndexRoute
@@ -665,7 +793,9 @@ export interface FileRoutesByFullPath {
   '/portal/data/blocks/$id': typeof PortalDataBlocksIdRoute
   '/portal/data/datasets/$id': typeof PortalDataDatasetsIdRoute
   '/portal/data/models/$id': typeof PortalDataModelsIdRoute
+  '/portal/deployments/$name/edit': typeof PortalDeploymentsNameEditRoute
   '/portal/env/registry/$name': typeof PortalEnvRegistryNameRoute
+  '/portal/files/upload-tasks/$id': typeof PortalFilesUploadTasksIdRoute
   '/portal/jobs/detail/$name': typeof PortalJobsDetailNameRoute
   '/portal/jobs/new/emias-job': typeof PortalJobsNewEmiasJobRoute
   '/portal/jobs/new/emias-jupyter-job': typeof PortalJobsNewEmiasJupyterJobRoute
@@ -673,21 +803,26 @@ export interface FileRoutesByFullPath {
   '/portal/jobs/new/pytorch-ddp-job': typeof PortalJobsNewPytorchDdpJobRoute
   '/portal/jobs/new/seacs-job': typeof PortalJobsNewSeacsJobRoute
   '/portal/jobs/new/single-job': typeof PortalJobsNewSingleJobRoute
+  '/portal/jobs/new/tensorboard': typeof PortalJobsNewTensorboardRoute
   '/portal/jobs/new/tensorflow-ps-job': typeof PortalJobsNewTensorflowPsJobRoute
   '/portal/jobs/new/webide-job': typeof PortalJobsNewWebideJobRoute
   '/portal/more/orders/$id': typeof PortalMoreOrdersIdRoute
   '/admin/cluster/nodes/': typeof AdminClusterNodesIndexRoute
   '/admin/cluster/resources/': typeof AdminClusterResourcesIndexRoute
+  '/admin/deployments/$name/': typeof AdminDeploymentsNameIndexRoute
   '/admin/env/images': typeof AdminEnvImagesIndexRoute
   '/admin/env/registry/': typeof AdminEnvRegistryIndexRoute
   '/admin/more/orders/': typeof AdminMoreOrdersIndexRoute
   '/portal/data/blocks/': typeof PortalDataBlocksIndexRoute
   '/portal/data/datasets/': typeof PortalDataDatasetsIndexRoute
   '/portal/data/models/': typeof PortalDataModelsIndexRoute
+  '/portal/deployments/$name/': typeof PortalDeploymentsNameIndexRoute
   '/portal/env/images': typeof PortalEnvImagesIndexRoute
   '/portal/env/registry/': typeof PortalEnvRegistryIndexRoute
+  '/portal/files/upload-tasks': typeof PortalFilesUploadTasksIndexRoute
   '/portal/jobs/custom': typeof PortalJobsCustomIndexRoute
   '/portal/jobs/inter': typeof PortalJobsInterIndexRoute
+  '/portal/jobs/tensorboard': typeof PortalJobsTensorboardIndexRoute
   '/portal/more/orders/': typeof PortalMoreOrdersIndexRoute
   '/portal/data/datasets/downloads/$id': typeof PortalDataDatasetsDownloadsIdRoute
   '/portal/data/models/downloads/$id': typeof PortalDataModelsDownloadsIdRoute
@@ -704,6 +839,7 @@ export interface FileRoutesByTo {
   '/portal/jobs/new': typeof PortalJobsNewRouteRouteWithChildren
   '/admin/accounts/$id': typeof AdminAccountsIdRoute
   '/admin/data/$id': typeof AdminDataIdRoute
+  '/admin/data/idle': typeof AdminDataIdleRoute
   '/admin/files/$': typeof AdminFilesSplatRoute
   '/admin/jobs/$name': typeof AdminJobsNameRoute
   '/admin/monitor/gpu': typeof AdminMonitorGpuRoute
@@ -715,6 +851,7 @@ export interface FileRoutesByTo {
   '/ingress/webide/$name': typeof IngressWebideNameRoute
   '/portal/account/member': typeof PortalAccountMemberRoute
   '/portal/account/statistics': typeof PortalAccountStatisticsRoute
+  '/portal/deployments/new': typeof PortalDeploymentsNewRoute
   '/portal/files/$': typeof PortalFilesSplatRoute
   '/portal/monitor/gpu': typeof PortalMonitorGpuRoute
   '/portal/monitor/idle': typeof PortalMonitorIdleRoute
@@ -724,14 +861,18 @@ export interface FileRoutesByTo {
   '/portal/overview/$node': typeof PortalOverviewNodeRoute
   '/portal/users/$name': typeof PortalUsersNameRoute
   '/admin/accounts': typeof AdminAccountsIndexRoute
+  '/admin/agent': typeof AdminAgentIndexRoute
   '/admin/cronjobs': typeof AdminCronjobsIndexRoute
   '/admin/data': typeof AdminDataIndexRoute
+  '/admin/deployments': typeof AdminDeploymentsIndexRoute
   '/admin/gpu-analysis': typeof AdminGpuAnalysisIndexRoute
   '/admin/jobs': typeof AdminJobsIndexRoute
   '/admin/more': typeof AdminMoreIndexRoute
   '/admin/operation-logs': typeof AdminOperationLogsIndexRoute
   '/admin/statistics': typeof AdminStatisticsIndexRoute
+  '/admin/storage': typeof AdminStorageIndexRoute
   '/admin/users': typeof AdminUsersIndexRoute
+  '/portal/deployments': typeof PortalDeploymentsIndexRoute
   '/portal/more': typeof PortalMoreIndexRoute
   '/portal/overview': typeof PortalOverviewIndexRoute
   '/portal/templates': typeof PortalTemplatesIndexRoute
@@ -742,7 +883,9 @@ export interface FileRoutesByTo {
   '/portal/data/blocks/$id': typeof PortalDataBlocksIdRoute
   '/portal/data/datasets/$id': typeof PortalDataDatasetsIdRoute
   '/portal/data/models/$id': typeof PortalDataModelsIdRoute
+  '/portal/deployments/$name/edit': typeof PortalDeploymentsNameEditRoute
   '/portal/env/registry/$name': typeof PortalEnvRegistryNameRoute
+  '/portal/files/upload-tasks/$id': typeof PortalFilesUploadTasksIdRoute
   '/portal/jobs/detail/$name': typeof PortalJobsDetailNameRoute
   '/portal/jobs/new/emias-job': typeof PortalJobsNewEmiasJobRoute
   '/portal/jobs/new/emias-jupyter-job': typeof PortalJobsNewEmiasJupyterJobRoute
@@ -750,21 +893,26 @@ export interface FileRoutesByTo {
   '/portal/jobs/new/pytorch-ddp-job': typeof PortalJobsNewPytorchDdpJobRoute
   '/portal/jobs/new/seacs-job': typeof PortalJobsNewSeacsJobRoute
   '/portal/jobs/new/single-job': typeof PortalJobsNewSingleJobRoute
+  '/portal/jobs/new/tensorboard': typeof PortalJobsNewTensorboardRoute
   '/portal/jobs/new/tensorflow-ps-job': typeof PortalJobsNewTensorflowPsJobRoute
   '/portal/jobs/new/webide-job': typeof PortalJobsNewWebideJobRoute
   '/portal/more/orders/$id': typeof PortalMoreOrdersIdRoute
   '/admin/cluster/nodes': typeof AdminClusterNodesIndexRoute
   '/admin/cluster/resources': typeof AdminClusterResourcesIndexRoute
+  '/admin/deployments/$name': typeof AdminDeploymentsNameIndexRoute
   '/admin/env/images': typeof AdminEnvImagesIndexRoute
   '/admin/env/registry': typeof AdminEnvRegistryIndexRoute
   '/admin/more/orders': typeof AdminMoreOrdersIndexRoute
   '/portal/data/blocks': typeof PortalDataBlocksIndexRoute
   '/portal/data/datasets': typeof PortalDataDatasetsIndexRoute
   '/portal/data/models': typeof PortalDataModelsIndexRoute
+  '/portal/deployments/$name': typeof PortalDeploymentsNameIndexRoute
   '/portal/env/images': typeof PortalEnvImagesIndexRoute
   '/portal/env/registry': typeof PortalEnvRegistryIndexRoute
+  '/portal/files/upload-tasks': typeof PortalFilesUploadTasksIndexRoute
   '/portal/jobs/custom': typeof PortalJobsCustomIndexRoute
   '/portal/jobs/inter': typeof PortalJobsInterIndexRoute
+  '/portal/jobs/tensorboard': typeof PortalJobsTensorboardIndexRoute
   '/portal/more/orders': typeof PortalMoreOrdersIndexRoute
   '/portal/data/datasets/downloads/$id': typeof PortalDataDatasetsDownloadsIdRoute
   '/portal/data/models/downloads/$id': typeof PortalDataModelsDownloadsIdRoute
@@ -778,11 +926,14 @@ export interface FileRoutesById {
   '/portal': typeof PortalRouteRouteWithChildren
   '/admin/accounts': typeof AdminAccountsRouteRouteWithChildren
   '/admin/data': typeof AdminDataRouteRouteWithChildren
+  '/admin/deployments': typeof AdminDeploymentsRouteRouteWithChildren
   '/admin/gpu-analysis': typeof AdminGpuAnalysisRouteRouteWithChildren
   '/admin/jobs': typeof AdminJobsRouteRouteWithChildren
   '/admin/statistics': typeof AdminStatisticsRouteRouteWithChildren
+  '/admin/storage': typeof AdminStorageRouteRouteWithChildren
   '/admin/users': typeof AdminUsersRouteRouteWithChildren
   '/portal/account': typeof PortalAccountRouteRouteWithChildren
+  '/portal/deployments': typeof PortalDeploymentsRouteRouteWithChildren
   '/portal/more': typeof PortalMoreRouteRouteWithChildren
   '/portal/overview': typeof PortalOverviewRouteRouteWithChildren
   '/portal/templates': typeof PortalTemplatesRouteRouteWithChildren
@@ -792,17 +943,20 @@ export interface FileRoutesById {
   '/portal/': typeof PortalIndexRoute
   '/admin/cluster/nodes': typeof AdminClusterNodesRouteRouteWithChildren
   '/admin/cluster/resources': typeof AdminClusterResourcesRouteRouteWithChildren
+  '/admin/deployments/$name': typeof AdminDeploymentsNameRouteRouteWithChildren
   '/admin/env/registry': typeof AdminEnvRegistryRouteRouteWithChildren
   '/admin/more/orders': typeof AdminMoreOrdersRouteRouteWithChildren
   '/portal/data/blocks': typeof PortalDataBlocksRouteRouteWithChildren
   '/portal/data/datasets': typeof PortalDataDatasetsRouteRouteWithChildren
   '/portal/data/models': typeof PortalDataModelsRouteRouteWithChildren
+  '/portal/deployments/$name': typeof PortalDeploymentsNameRouteRouteWithChildren
   '/portal/env/registry': typeof PortalEnvRegistryRouteRouteWithChildren
   '/portal/jobs/detail': typeof PortalJobsDetailRouteRouteWithChildren
   '/portal/jobs/new': typeof PortalJobsNewRouteRouteWithChildren
   '/portal/more/orders': typeof PortalMoreOrdersRouteRouteWithChildren
   '/admin/accounts/$id': typeof AdminAccountsIdRoute
   '/admin/data/$id': typeof AdminDataIdRoute
+  '/admin/data/idle': typeof AdminDataIdleRoute
   '/admin/files/$': typeof AdminFilesSplatRoute
   '/admin/jobs/$name': typeof AdminJobsNameRoute
   '/admin/monitor/gpu': typeof AdminMonitorGpuRoute
@@ -814,6 +968,7 @@ export interface FileRoutesById {
   '/ingress/webide/$name': typeof IngressWebideNameRoute
   '/portal/account/member': typeof PortalAccountMemberRoute
   '/portal/account/statistics': typeof PortalAccountStatisticsRoute
+  '/portal/deployments/new': typeof PortalDeploymentsNewRoute
   '/portal/files/$': typeof PortalFilesSplatRoute
   '/portal/monitor/gpu': typeof PortalMonitorGpuRoute
   '/portal/monitor/idle': typeof PortalMonitorIdleRoute
@@ -823,14 +978,18 @@ export interface FileRoutesById {
   '/portal/overview/$node': typeof PortalOverviewNodeRoute
   '/portal/users/$name': typeof PortalUsersNameRoute
   '/admin/accounts/': typeof AdminAccountsIndexRoute
+  '/admin/agent/': typeof AdminAgentIndexRoute
   '/admin/cronjobs/': typeof AdminCronjobsIndexRoute
   '/admin/data/': typeof AdminDataIndexRoute
+  '/admin/deployments/': typeof AdminDeploymentsIndexRoute
   '/admin/gpu-analysis/': typeof AdminGpuAnalysisIndexRoute
   '/admin/jobs/': typeof AdminJobsIndexRoute
   '/admin/more/': typeof AdminMoreIndexRoute
   '/admin/operation-logs/': typeof AdminOperationLogsIndexRoute
   '/admin/statistics/': typeof AdminStatisticsIndexRoute
+  '/admin/storage/': typeof AdminStorageIndexRoute
   '/admin/users/': typeof AdminUsersIndexRoute
+  '/portal/deployments/': typeof PortalDeploymentsIndexRoute
   '/portal/more/': typeof PortalMoreIndexRoute
   '/portal/overview/': typeof PortalOverviewIndexRoute
   '/portal/templates/': typeof PortalTemplatesIndexRoute
@@ -841,7 +1000,9 @@ export interface FileRoutesById {
   '/portal/data/blocks/$id': typeof PortalDataBlocksIdRoute
   '/portal/data/datasets/$id': typeof PortalDataDatasetsIdRoute
   '/portal/data/models/$id': typeof PortalDataModelsIdRoute
+  '/portal/deployments/$name/edit': typeof PortalDeploymentsNameEditRoute
   '/portal/env/registry/$name': typeof PortalEnvRegistryNameRoute
+  '/portal/files/upload-tasks/$id': typeof PortalFilesUploadTasksIdRoute
   '/portal/jobs/detail/$name': typeof PortalJobsDetailNameRoute
   '/portal/jobs/new/emias-job': typeof PortalJobsNewEmiasJobRoute
   '/portal/jobs/new/emias-jupyter-job': typeof PortalJobsNewEmiasJupyterJobRoute
@@ -849,21 +1010,26 @@ export interface FileRoutesById {
   '/portal/jobs/new/pytorch-ddp-job': typeof PortalJobsNewPytorchDdpJobRoute
   '/portal/jobs/new/seacs-job': typeof PortalJobsNewSeacsJobRoute
   '/portal/jobs/new/single-job': typeof PortalJobsNewSingleJobRoute
+  '/portal/jobs/new/tensorboard': typeof PortalJobsNewTensorboardRoute
   '/portal/jobs/new/tensorflow-ps-job': typeof PortalJobsNewTensorflowPsJobRoute
   '/portal/jobs/new/webide-job': typeof PortalJobsNewWebideJobRoute
   '/portal/more/orders/$id': typeof PortalMoreOrdersIdRoute
   '/admin/cluster/nodes/': typeof AdminClusterNodesIndexRoute
   '/admin/cluster/resources/': typeof AdminClusterResourcesIndexRoute
+  '/admin/deployments/$name/': typeof AdminDeploymentsNameIndexRoute
   '/admin/env/images/': typeof AdminEnvImagesIndexRoute
   '/admin/env/registry/': typeof AdminEnvRegistryIndexRoute
   '/admin/more/orders/': typeof AdminMoreOrdersIndexRoute
   '/portal/data/blocks/': typeof PortalDataBlocksIndexRoute
   '/portal/data/datasets/': typeof PortalDataDatasetsIndexRoute
   '/portal/data/models/': typeof PortalDataModelsIndexRoute
+  '/portal/deployments/$name/': typeof PortalDeploymentsNameIndexRoute
   '/portal/env/images/': typeof PortalEnvImagesIndexRoute
   '/portal/env/registry/': typeof PortalEnvRegistryIndexRoute
+  '/portal/files/upload-tasks/': typeof PortalFilesUploadTasksIndexRoute
   '/portal/jobs/custom/': typeof PortalJobsCustomIndexRoute
   '/portal/jobs/inter/': typeof PortalJobsInterIndexRoute
+  '/portal/jobs/tensorboard/': typeof PortalJobsTensorboardIndexRoute
   '/portal/more/orders/': typeof PortalMoreOrdersIndexRoute
   '/portal/data/datasets/downloads/$id': typeof PortalDataDatasetsDownloadsIdRoute
   '/portal/data/models/downloads/$id': typeof PortalDataModelsDownloadsIdRoute
@@ -878,11 +1044,14 @@ export interface FileRouteTypes {
     | '/portal'
     | '/admin/accounts'
     | '/admin/data'
+    | '/admin/deployments'
     | '/admin/gpu-analysis'
     | '/admin/jobs'
     | '/admin/statistics'
+    | '/admin/storage'
     | '/admin/users'
     | '/portal/account'
+    | '/portal/deployments'
     | '/portal/more'
     | '/portal/overview'
     | '/portal/templates'
@@ -892,17 +1061,20 @@ export interface FileRouteTypes {
     | '/portal/'
     | '/admin/cluster/nodes'
     | '/admin/cluster/resources'
+    | '/admin/deployments/$name'
     | '/admin/env/registry'
     | '/admin/more/orders'
     | '/portal/data/blocks'
     | '/portal/data/datasets'
     | '/portal/data/models'
+    | '/portal/deployments/$name'
     | '/portal/env/registry'
     | '/portal/jobs/detail'
     | '/portal/jobs/new'
     | '/portal/more/orders'
     | '/admin/accounts/$id'
     | '/admin/data/$id'
+    | '/admin/data/idle'
     | '/admin/files/$'
     | '/admin/jobs/$name'
     | '/admin/monitor/gpu'
@@ -914,6 +1086,7 @@ export interface FileRouteTypes {
     | '/ingress/webide/$name'
     | '/portal/account/member'
     | '/portal/account/statistics'
+    | '/portal/deployments/new'
     | '/portal/files/$'
     | '/portal/monitor/gpu'
     | '/portal/monitor/idle'
@@ -923,14 +1096,18 @@ export interface FileRouteTypes {
     | '/portal/overview/$node'
     | '/portal/users/$name'
     | '/admin/accounts/'
+    | '/admin/agent'
     | '/admin/cronjobs'
     | '/admin/data/'
+    | '/admin/deployments/'
     | '/admin/gpu-analysis/'
     | '/admin/jobs/'
     | '/admin/more'
     | '/admin/operation-logs'
     | '/admin/statistics/'
+    | '/admin/storage/'
     | '/admin/users/'
+    | '/portal/deployments/'
     | '/portal/more/'
     | '/portal/overview/'
     | '/portal/templates/'
@@ -941,7 +1118,9 @@ export interface FileRouteTypes {
     | '/portal/data/blocks/$id'
     | '/portal/data/datasets/$id'
     | '/portal/data/models/$id'
+    | '/portal/deployments/$name/edit'
     | '/portal/env/registry/$name'
+    | '/portal/files/upload-tasks/$id'
     | '/portal/jobs/detail/$name'
     | '/portal/jobs/new/emias-job'
     | '/portal/jobs/new/emias-jupyter-job'
@@ -949,21 +1128,26 @@ export interface FileRouteTypes {
     | '/portal/jobs/new/pytorch-ddp-job'
     | '/portal/jobs/new/seacs-job'
     | '/portal/jobs/new/single-job'
+    | '/portal/jobs/new/tensorboard'
     | '/portal/jobs/new/tensorflow-ps-job'
     | '/portal/jobs/new/webide-job'
     | '/portal/more/orders/$id'
     | '/admin/cluster/nodes/'
     | '/admin/cluster/resources/'
+    | '/admin/deployments/$name/'
     | '/admin/env/images'
     | '/admin/env/registry/'
     | '/admin/more/orders/'
     | '/portal/data/blocks/'
     | '/portal/data/datasets/'
     | '/portal/data/models/'
+    | '/portal/deployments/$name/'
     | '/portal/env/images'
     | '/portal/env/registry/'
+    | '/portal/files/upload-tasks'
     | '/portal/jobs/custom'
     | '/portal/jobs/inter'
+    | '/portal/jobs/tensorboard'
     | '/portal/more/orders/'
     | '/portal/data/datasets/downloads/$id'
     | '/portal/data/models/downloads/$id'
@@ -980,6 +1164,7 @@ export interface FileRouteTypes {
     | '/portal/jobs/new'
     | '/admin/accounts/$id'
     | '/admin/data/$id'
+    | '/admin/data/idle'
     | '/admin/files/$'
     | '/admin/jobs/$name'
     | '/admin/monitor/gpu'
@@ -991,6 +1176,7 @@ export interface FileRouteTypes {
     | '/ingress/webide/$name'
     | '/portal/account/member'
     | '/portal/account/statistics'
+    | '/portal/deployments/new'
     | '/portal/files/$'
     | '/portal/monitor/gpu'
     | '/portal/monitor/idle'
@@ -1000,14 +1186,18 @@ export interface FileRouteTypes {
     | '/portal/overview/$node'
     | '/portal/users/$name'
     | '/admin/accounts'
+    | '/admin/agent'
     | '/admin/cronjobs'
     | '/admin/data'
+    | '/admin/deployments'
     | '/admin/gpu-analysis'
     | '/admin/jobs'
     | '/admin/more'
     | '/admin/operation-logs'
     | '/admin/statistics'
+    | '/admin/storage'
     | '/admin/users'
+    | '/portal/deployments'
     | '/portal/more'
     | '/portal/overview'
     | '/portal/templates'
@@ -1018,7 +1208,9 @@ export interface FileRouteTypes {
     | '/portal/data/blocks/$id'
     | '/portal/data/datasets/$id'
     | '/portal/data/models/$id'
+    | '/portal/deployments/$name/edit'
     | '/portal/env/registry/$name'
+    | '/portal/files/upload-tasks/$id'
     | '/portal/jobs/detail/$name'
     | '/portal/jobs/new/emias-job'
     | '/portal/jobs/new/emias-jupyter-job'
@@ -1026,21 +1218,26 @@ export interface FileRouteTypes {
     | '/portal/jobs/new/pytorch-ddp-job'
     | '/portal/jobs/new/seacs-job'
     | '/portal/jobs/new/single-job'
+    | '/portal/jobs/new/tensorboard'
     | '/portal/jobs/new/tensorflow-ps-job'
     | '/portal/jobs/new/webide-job'
     | '/portal/more/orders/$id'
     | '/admin/cluster/nodes'
     | '/admin/cluster/resources'
+    | '/admin/deployments/$name'
     | '/admin/env/images'
     | '/admin/env/registry'
     | '/admin/more/orders'
     | '/portal/data/blocks'
     | '/portal/data/datasets'
     | '/portal/data/models'
+    | '/portal/deployments/$name'
     | '/portal/env/images'
     | '/portal/env/registry'
+    | '/portal/files/upload-tasks'
     | '/portal/jobs/custom'
     | '/portal/jobs/inter'
+    | '/portal/jobs/tensorboard'
     | '/portal/more/orders'
     | '/portal/data/datasets/downloads/$id'
     | '/portal/data/models/downloads/$id'
@@ -1053,11 +1250,14 @@ export interface FileRouteTypes {
     | '/portal'
     | '/admin/accounts'
     | '/admin/data'
+    | '/admin/deployments'
     | '/admin/gpu-analysis'
     | '/admin/jobs'
     | '/admin/statistics'
+    | '/admin/storage'
     | '/admin/users'
     | '/portal/account'
+    | '/portal/deployments'
     | '/portal/more'
     | '/portal/overview'
     | '/portal/templates'
@@ -1067,17 +1267,20 @@ export interface FileRouteTypes {
     | '/portal/'
     | '/admin/cluster/nodes'
     | '/admin/cluster/resources'
+    | '/admin/deployments/$name'
     | '/admin/env/registry'
     | '/admin/more/orders'
     | '/portal/data/blocks'
     | '/portal/data/datasets'
     | '/portal/data/models'
+    | '/portal/deployments/$name'
     | '/portal/env/registry'
     | '/portal/jobs/detail'
     | '/portal/jobs/new'
     | '/portal/more/orders'
     | '/admin/accounts/$id'
     | '/admin/data/$id'
+    | '/admin/data/idle'
     | '/admin/files/$'
     | '/admin/jobs/$name'
     | '/admin/monitor/gpu'
@@ -1089,6 +1292,7 @@ export interface FileRouteTypes {
     | '/ingress/webide/$name'
     | '/portal/account/member'
     | '/portal/account/statistics'
+    | '/portal/deployments/new'
     | '/portal/files/$'
     | '/portal/monitor/gpu'
     | '/portal/monitor/idle'
@@ -1098,14 +1302,18 @@ export interface FileRouteTypes {
     | '/portal/overview/$node'
     | '/portal/users/$name'
     | '/admin/accounts/'
+    | '/admin/agent/'
     | '/admin/cronjobs/'
     | '/admin/data/'
+    | '/admin/deployments/'
     | '/admin/gpu-analysis/'
     | '/admin/jobs/'
     | '/admin/more/'
     | '/admin/operation-logs/'
     | '/admin/statistics/'
+    | '/admin/storage/'
     | '/admin/users/'
+    | '/portal/deployments/'
     | '/portal/more/'
     | '/portal/overview/'
     | '/portal/templates/'
@@ -1116,7 +1324,9 @@ export interface FileRouteTypes {
     | '/portal/data/blocks/$id'
     | '/portal/data/datasets/$id'
     | '/portal/data/models/$id'
+    | '/portal/deployments/$name/edit'
     | '/portal/env/registry/$name'
+    | '/portal/files/upload-tasks/$id'
     | '/portal/jobs/detail/$name'
     | '/portal/jobs/new/emias-job'
     | '/portal/jobs/new/emias-jupyter-job'
@@ -1124,21 +1334,26 @@ export interface FileRouteTypes {
     | '/portal/jobs/new/pytorch-ddp-job'
     | '/portal/jobs/new/seacs-job'
     | '/portal/jobs/new/single-job'
+    | '/portal/jobs/new/tensorboard'
     | '/portal/jobs/new/tensorflow-ps-job'
     | '/portal/jobs/new/webide-job'
     | '/portal/more/orders/$id'
     | '/admin/cluster/nodes/'
     | '/admin/cluster/resources/'
+    | '/admin/deployments/$name/'
     | '/admin/env/images/'
     | '/admin/env/registry/'
     | '/admin/more/orders/'
     | '/portal/data/blocks/'
     | '/portal/data/datasets/'
     | '/portal/data/models/'
+    | '/portal/deployments/$name/'
     | '/portal/env/images/'
     | '/portal/env/registry/'
+    | '/portal/files/upload-tasks/'
     | '/portal/jobs/custom/'
     | '/portal/jobs/inter/'
+    | '/portal/jobs/tensorboard/'
     | '/portal/more/orders/'
     | '/portal/data/datasets/downloads/$id'
     | '/portal/data/models/downloads/$id'
@@ -1227,6 +1442,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalMoreRouteRouteImport
       parentRoute: typeof PortalRouteRoute
     }
+    '/portal/deployments': {
+      id: '/portal/deployments'
+      path: '/deployments'
+      fullPath: '/portal/deployments'
+      preLoaderRoute: typeof PortalDeploymentsRouteRouteImport
+      parentRoute: typeof PortalRouteRoute
+    }
     '/portal/account': {
       id: '/portal/account'
       path: '/account'
@@ -1239,6 +1461,13 @@ declare module '@tanstack/react-router' {
       path: '/users'
       fullPath: '/admin/users'
       preLoaderRoute: typeof AdminUsersRouteRouteImport
+      parentRoute: typeof AdminRouteRoute
+    }
+    '/admin/storage': {
+      id: '/admin/storage'
+      path: '/storage'
+      fullPath: '/admin/storage'
+      preLoaderRoute: typeof AdminStorageRouteRouteImport
       parentRoute: typeof AdminRouteRoute
     }
     '/admin/statistics': {
@@ -1260,6 +1489,13 @@ declare module '@tanstack/react-router' {
       path: '/gpu-analysis'
       fullPath: '/admin/gpu-analysis'
       preLoaderRoute: typeof AdminGpuAnalysisRouteRouteImport
+      parentRoute: typeof AdminRouteRoute
+    }
+    '/admin/deployments': {
+      id: '/admin/deployments'
+      path: '/deployments'
+      fullPath: '/admin/deployments'
+      preLoaderRoute: typeof AdminDeploymentsRouteRouteImport
       parentRoute: typeof AdminRouteRoute
     }
     '/admin/data': {
@@ -1304,12 +1540,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalMoreIndexRouteImport
       parentRoute: typeof PortalMoreRouteRoute
     }
+    '/portal/deployments/': {
+      id: '/portal/deployments/'
+      path: '/'
+      fullPath: '/portal/deployments/'
+      preLoaderRoute: typeof PortalDeploymentsIndexRouteImport
+      parentRoute: typeof PortalDeploymentsRouteRoute
+    }
     '/admin/users/': {
       id: '/admin/users/'
       path: '/'
       fullPath: '/admin/users/'
       preLoaderRoute: typeof AdminUsersIndexRouteImport
       parentRoute: typeof AdminUsersRouteRoute
+    }
+    '/admin/storage/': {
+      id: '/admin/storage/'
+      path: '/'
+      fullPath: '/admin/storage/'
+      preLoaderRoute: typeof AdminStorageIndexRouteImport
+      parentRoute: typeof AdminStorageRouteRoute
     }
     '/admin/statistics/': {
       id: '/admin/statistics/'
@@ -1346,6 +1596,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminGpuAnalysisIndexRouteImport
       parentRoute: typeof AdminGpuAnalysisRouteRoute
     }
+    '/admin/deployments/': {
+      id: '/admin/deployments/'
+      path: '/'
+      fullPath: '/admin/deployments/'
+      preLoaderRoute: typeof AdminDeploymentsIndexRouteImport
+      parentRoute: typeof AdminDeploymentsRouteRoute
+    }
     '/admin/data/': {
       id: '/admin/data/'
       path: '/'
@@ -1358,6 +1615,13 @@ declare module '@tanstack/react-router' {
       path: '/cronjobs'
       fullPath: '/admin/cronjobs'
       preLoaderRoute: typeof AdminCronjobsIndexRouteImport
+      parentRoute: typeof AdminRouteRoute
+    }
+    '/admin/agent/': {
+      id: '/admin/agent/'
+      path: '/agent'
+      fullPath: '/admin/agent'
+      preLoaderRoute: typeof AdminAgentIndexRouteImport
       parentRoute: typeof AdminRouteRoute
     }
     '/admin/accounts/': {
@@ -1422,6 +1686,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/portal/files/$'
       preLoaderRoute: typeof PortalFilesSplatRouteImport
       parentRoute: typeof PortalRouteRoute
+    }
+    '/portal/deployments/new': {
+      id: '/portal/deployments/new'
+      path: '/new'
+      fullPath: '/portal/deployments/new'
+      preLoaderRoute: typeof PortalDeploymentsNewRouteImport
+      parentRoute: typeof PortalDeploymentsRouteRoute
     }
     '/portal/account/statistics': {
       id: '/portal/account/statistics'
@@ -1500,6 +1771,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminFilesSplatRouteImport
       parentRoute: typeof AdminRouteRoute
     }
+    '/admin/data/idle': {
+      id: '/admin/data/idle'
+      path: '/idle'
+      fullPath: '/admin/data/idle'
+      preLoaderRoute: typeof AdminDataIdleRouteImport
+      parentRoute: typeof AdminDataRouteRoute
+    }
     '/admin/data/$id': {
       id: '/admin/data/$id'
       path: '/$id'
@@ -1542,6 +1820,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalEnvRegistryRouteRouteImport
       parentRoute: typeof PortalRouteRoute
     }
+    '/portal/deployments/$name': {
+      id: '/portal/deployments/$name'
+      path: '/$name'
+      fullPath: '/portal/deployments/$name'
+      preLoaderRoute: typeof PortalDeploymentsNameRouteRouteImport
+      parentRoute: typeof PortalDeploymentsRouteRoute
+    }
     '/portal/data/models': {
       id: '/portal/data/models'
       path: '/data/models'
@@ -1577,6 +1862,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminEnvRegistryRouteRouteImport
       parentRoute: typeof AdminRouteRoute
     }
+    '/admin/deployments/$name': {
+      id: '/admin/deployments/$name'
+      path: '/$name'
+      fullPath: '/admin/deployments/$name'
+      preLoaderRoute: typeof AdminDeploymentsNameRouteRouteImport
+      parentRoute: typeof AdminDeploymentsRouteRoute
+    }
     '/admin/cluster/resources': {
       id: '/admin/cluster/resources'
       path: '/cluster/resources'
@@ -1598,6 +1890,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalMoreOrdersIndexRouteImport
       parentRoute: typeof PortalMoreOrdersRouteRoute
     }
+    '/portal/jobs/tensorboard/': {
+      id: '/portal/jobs/tensorboard/'
+      path: '/jobs/tensorboard'
+      fullPath: '/portal/jobs/tensorboard'
+      preLoaderRoute: typeof PortalJobsTensorboardIndexRouteImport
+      parentRoute: typeof PortalRouteRoute
+    }
     '/portal/jobs/inter/': {
       id: '/portal/jobs/inter/'
       path: '/jobs/inter'
@@ -1610,6 +1909,13 @@ declare module '@tanstack/react-router' {
       path: '/jobs/custom'
       fullPath: '/portal/jobs/custom'
       preLoaderRoute: typeof PortalJobsCustomIndexRouteImport
+      parentRoute: typeof PortalRouteRoute
+    }
+    '/portal/files/upload-tasks/': {
+      id: '/portal/files/upload-tasks/'
+      path: '/files/upload-tasks'
+      fullPath: '/portal/files/upload-tasks'
+      preLoaderRoute: typeof PortalFilesUploadTasksIndexRouteImport
       parentRoute: typeof PortalRouteRoute
     }
     '/portal/env/registry/': {
@@ -1625,6 +1931,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/portal/env/images'
       preLoaderRoute: typeof PortalEnvImagesIndexRouteImport
       parentRoute: typeof PortalRouteRoute
+    }
+    '/portal/deployments/$name/': {
+      id: '/portal/deployments/$name/'
+      path: '/'
+      fullPath: '/portal/deployments/$name/'
+      preLoaderRoute: typeof PortalDeploymentsNameIndexRouteImport
+      parentRoute: typeof PortalDeploymentsNameRouteRoute
     }
     '/portal/data/models/': {
       id: '/portal/data/models/'
@@ -1668,6 +1981,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminEnvImagesIndexRouteImport
       parentRoute: typeof AdminRouteRoute
     }
+    '/admin/deployments/$name/': {
+      id: '/admin/deployments/$name/'
+      path: '/'
+      fullPath: '/admin/deployments/$name/'
+      preLoaderRoute: typeof AdminDeploymentsNameIndexRouteImport
+      parentRoute: typeof AdminDeploymentsNameRouteRoute
+    }
     '/admin/cluster/resources/': {
       id: '/admin/cluster/resources/'
       path: '/'
@@ -1701,6 +2021,13 @@ declare module '@tanstack/react-router' {
       path: '/tensorflow-ps-job'
       fullPath: '/portal/jobs/new/tensorflow-ps-job'
       preLoaderRoute: typeof PortalJobsNewTensorflowPsJobRouteImport
+      parentRoute: typeof PortalJobsNewRouteRoute
+    }
+    '/portal/jobs/new/tensorboard': {
+      id: '/portal/jobs/new/tensorboard'
+      path: '/tensorboard'
+      fullPath: '/portal/jobs/new/tensorboard'
+      preLoaderRoute: typeof PortalJobsNewTensorboardRouteImport
       parentRoute: typeof PortalJobsNewRouteRoute
     }
     '/portal/jobs/new/single-job': {
@@ -1752,12 +2079,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalJobsDetailNameRouteImport
       parentRoute: typeof PortalJobsDetailRouteRoute
     }
+    '/portal/files/upload-tasks/$id': {
+      id: '/portal/files/upload-tasks/$id'
+      path: '/files/upload-tasks/$id'
+      fullPath: '/portal/files/upload-tasks/$id'
+      preLoaderRoute: typeof PortalFilesUploadTasksIdRouteImport
+      parentRoute: typeof PortalRouteRoute
+    }
     '/portal/env/registry/$name': {
       id: '/portal/env/registry/$name'
       path: '/$name'
       fullPath: '/portal/env/registry/$name'
       preLoaderRoute: typeof PortalEnvRegistryNameRouteImport
       parentRoute: typeof PortalEnvRegistryRouteRoute
+    }
+    '/portal/deployments/$name/edit': {
+      id: '/portal/deployments/$name/edit'
+      path: '/edit'
+      fullPath: '/portal/deployments/$name/edit'
+      preLoaderRoute: typeof PortalDeploymentsNameEditRouteImport
+      parentRoute: typeof PortalDeploymentsNameRouteRoute
     }
     '/portal/data/models/$id': {
       id: '/portal/data/models/$id'
@@ -1847,17 +2188,48 @@ const AdminAccountsRouteRouteWithChildren =
 
 interface AdminDataRouteRouteChildren {
   AdminDataIdRoute: typeof AdminDataIdRoute
+  AdminDataIdleRoute: typeof AdminDataIdleRoute
   AdminDataIndexRoute: typeof AdminDataIndexRoute
 }
 
 const AdminDataRouteRouteChildren: AdminDataRouteRouteChildren = {
   AdminDataIdRoute: AdminDataIdRoute,
+  AdminDataIdleRoute: AdminDataIdleRoute,
   AdminDataIndexRoute: AdminDataIndexRoute,
 }
 
 const AdminDataRouteRouteWithChildren = AdminDataRouteRoute._addFileChildren(
   AdminDataRouteRouteChildren,
 )
+
+interface AdminDeploymentsNameRouteRouteChildren {
+  AdminDeploymentsNameIndexRoute: typeof AdminDeploymentsNameIndexRoute
+}
+
+const AdminDeploymentsNameRouteRouteChildren: AdminDeploymentsNameRouteRouteChildren =
+  {
+    AdminDeploymentsNameIndexRoute: AdminDeploymentsNameIndexRoute,
+  }
+
+const AdminDeploymentsNameRouteRouteWithChildren =
+  AdminDeploymentsNameRouteRoute._addFileChildren(
+    AdminDeploymentsNameRouteRouteChildren,
+  )
+
+interface AdminDeploymentsRouteRouteChildren {
+  AdminDeploymentsNameRouteRoute: typeof AdminDeploymentsNameRouteRouteWithChildren
+  AdminDeploymentsIndexRoute: typeof AdminDeploymentsIndexRoute
+}
+
+const AdminDeploymentsRouteRouteChildren: AdminDeploymentsRouteRouteChildren = {
+  AdminDeploymentsNameRouteRoute: AdminDeploymentsNameRouteRouteWithChildren,
+  AdminDeploymentsIndexRoute: AdminDeploymentsIndexRoute,
+}
+
+const AdminDeploymentsRouteRouteWithChildren =
+  AdminDeploymentsRouteRoute._addFileChildren(
+    AdminDeploymentsRouteRouteChildren,
+  )
 
 interface AdminGpuAnalysisRouteRouteChildren {
   AdminGpuAnalysisIndexRoute: typeof AdminGpuAnalysisIndexRoute
@@ -1896,6 +2268,17 @@ const AdminStatisticsRouteRouteChildren: AdminStatisticsRouteRouteChildren = {
 
 const AdminStatisticsRouteRouteWithChildren =
   AdminStatisticsRouteRoute._addFileChildren(AdminStatisticsRouteRouteChildren)
+
+interface AdminStorageRouteRouteChildren {
+  AdminStorageIndexRoute: typeof AdminStorageIndexRoute
+}
+
+const AdminStorageRouteRouteChildren: AdminStorageRouteRouteChildren = {
+  AdminStorageIndexRoute: AdminStorageIndexRoute,
+}
+
+const AdminStorageRouteRouteWithChildren =
+  AdminStorageRouteRoute._addFileChildren(AdminStorageRouteRouteChildren)
 
 interface AdminUsersRouteRouteChildren {
   AdminUsersNameRoute: typeof AdminUsersNameRoute
@@ -1972,9 +2355,11 @@ const AdminMoreOrdersRouteRouteWithChildren =
 interface AdminRouteRouteChildren {
   AdminAccountsRouteRoute: typeof AdminAccountsRouteRouteWithChildren
   AdminDataRouteRoute: typeof AdminDataRouteRouteWithChildren
+  AdminDeploymentsRouteRoute: typeof AdminDeploymentsRouteRouteWithChildren
   AdminGpuAnalysisRouteRoute: typeof AdminGpuAnalysisRouteRouteWithChildren
   AdminJobsRouteRoute: typeof AdminJobsRouteRouteWithChildren
   AdminStatisticsRouteRoute: typeof AdminStatisticsRouteRouteWithChildren
+  AdminStorageRouteRoute: typeof AdminStorageRouteRouteWithChildren
   AdminUsersRouteRoute: typeof AdminUsersRouteRouteWithChildren
   AdminIndexRoute: typeof AdminIndexRoute
   AdminClusterNodesRouteRoute: typeof AdminClusterNodesRouteRouteWithChildren
@@ -1986,6 +2371,7 @@ interface AdminRouteRouteChildren {
   AdminMonitorIdleRoute: typeof AdminMonitorIdleRoute
   AdminMonitorNetworkRoute: typeof AdminMonitorNetworkRoute
   AdminMoreVersionRoute: typeof AdminMoreVersionRoute
+  AdminAgentIndexRoute: typeof AdminAgentIndexRoute
   AdminCronjobsIndexRoute: typeof AdminCronjobsIndexRoute
   AdminMoreIndexRoute: typeof AdminMoreIndexRoute
   AdminOperationLogsIndexRoute: typeof AdminOperationLogsIndexRoute
@@ -1995,9 +2381,11 @@ interface AdminRouteRouteChildren {
 const AdminRouteRouteChildren: AdminRouteRouteChildren = {
   AdminAccountsRouteRoute: AdminAccountsRouteRouteWithChildren,
   AdminDataRouteRoute: AdminDataRouteRouteWithChildren,
+  AdminDeploymentsRouteRoute: AdminDeploymentsRouteRouteWithChildren,
   AdminGpuAnalysisRouteRoute: AdminGpuAnalysisRouteRouteWithChildren,
   AdminJobsRouteRoute: AdminJobsRouteRouteWithChildren,
   AdminStatisticsRouteRoute: AdminStatisticsRouteRouteWithChildren,
+  AdminStorageRouteRoute: AdminStorageRouteRouteWithChildren,
   AdminUsersRouteRoute: AdminUsersRouteRouteWithChildren,
   AdminIndexRoute: AdminIndexRoute,
   AdminClusterNodesRouteRoute: AdminClusterNodesRouteRouteWithChildren,
@@ -2009,6 +2397,7 @@ const AdminRouteRouteChildren: AdminRouteRouteChildren = {
   AdminMonitorIdleRoute: AdminMonitorIdleRoute,
   AdminMonitorNetworkRoute: AdminMonitorNetworkRoute,
   AdminMoreVersionRoute: AdminMoreVersionRoute,
+  AdminAgentIndexRoute: AdminAgentIndexRoute,
   AdminCronjobsIndexRoute: AdminCronjobsIndexRoute,
   AdminMoreIndexRoute: AdminMoreIndexRoute,
   AdminOperationLogsIndexRoute: AdminOperationLogsIndexRoute,
@@ -2031,6 +2420,41 @@ const PortalAccountRouteRouteChildren: PortalAccountRouteRouteChildren = {
 
 const PortalAccountRouteRouteWithChildren =
   PortalAccountRouteRoute._addFileChildren(PortalAccountRouteRouteChildren)
+
+interface PortalDeploymentsNameRouteRouteChildren {
+  PortalDeploymentsNameEditRoute: typeof PortalDeploymentsNameEditRoute
+  PortalDeploymentsNameIndexRoute: typeof PortalDeploymentsNameIndexRoute
+}
+
+const PortalDeploymentsNameRouteRouteChildren: PortalDeploymentsNameRouteRouteChildren =
+  {
+    PortalDeploymentsNameEditRoute: PortalDeploymentsNameEditRoute,
+    PortalDeploymentsNameIndexRoute: PortalDeploymentsNameIndexRoute,
+  }
+
+const PortalDeploymentsNameRouteRouteWithChildren =
+  PortalDeploymentsNameRouteRoute._addFileChildren(
+    PortalDeploymentsNameRouteRouteChildren,
+  )
+
+interface PortalDeploymentsRouteRouteChildren {
+  PortalDeploymentsNameRouteRoute: typeof PortalDeploymentsNameRouteRouteWithChildren
+  PortalDeploymentsNewRoute: typeof PortalDeploymentsNewRoute
+  PortalDeploymentsIndexRoute: typeof PortalDeploymentsIndexRoute
+}
+
+const PortalDeploymentsRouteRouteChildren: PortalDeploymentsRouteRouteChildren =
+  {
+    PortalDeploymentsNameRouteRoute:
+      PortalDeploymentsNameRouteRouteWithChildren,
+    PortalDeploymentsNewRoute: PortalDeploymentsNewRoute,
+    PortalDeploymentsIndexRoute: PortalDeploymentsIndexRoute,
+  }
+
+const PortalDeploymentsRouteRouteWithChildren =
+  PortalDeploymentsRouteRoute._addFileChildren(
+    PortalDeploymentsRouteRouteChildren,
+  )
 
 interface PortalMoreOrdersRouteRouteChildren {
   PortalMoreOrdersIdRoute: typeof PortalMoreOrdersIdRoute
@@ -2193,6 +2617,7 @@ interface PortalJobsNewRouteRouteChildren {
   PortalJobsNewPytorchDdpJobRoute: typeof PortalJobsNewPytorchDdpJobRoute
   PortalJobsNewSeacsJobRoute: typeof PortalJobsNewSeacsJobRoute
   PortalJobsNewSingleJobRoute: typeof PortalJobsNewSingleJobRoute
+  PortalJobsNewTensorboardRoute: typeof PortalJobsNewTensorboardRoute
   PortalJobsNewTensorflowPsJobRoute: typeof PortalJobsNewTensorflowPsJobRoute
   PortalJobsNewWebideJobRoute: typeof PortalJobsNewWebideJobRoute
 }
@@ -2204,6 +2629,7 @@ const PortalJobsNewRouteRouteChildren: PortalJobsNewRouteRouteChildren = {
   PortalJobsNewPytorchDdpJobRoute: PortalJobsNewPytorchDdpJobRoute,
   PortalJobsNewSeacsJobRoute: PortalJobsNewSeacsJobRoute,
   PortalJobsNewSingleJobRoute: PortalJobsNewSingleJobRoute,
+  PortalJobsNewTensorboardRoute: PortalJobsNewTensorboardRoute,
   PortalJobsNewTensorflowPsJobRoute: PortalJobsNewTensorflowPsJobRoute,
   PortalJobsNewWebideJobRoute: PortalJobsNewWebideJobRoute,
 }
@@ -2213,6 +2639,7 @@ const PortalJobsNewRouteRouteWithChildren =
 
 interface PortalRouteRouteChildren {
   PortalAccountRouteRoute: typeof PortalAccountRouteRouteWithChildren
+  PortalDeploymentsRouteRoute: typeof PortalDeploymentsRouteRouteWithChildren
   PortalMoreRouteRoute: typeof PortalMoreRouteRouteWithChildren
   PortalOverviewRouteRoute: typeof PortalOverviewRouteRouteWithChildren
   PortalTemplatesRouteRoute: typeof PortalTemplatesRouteRouteWithChildren
@@ -2228,13 +2655,17 @@ interface PortalRouteRouteChildren {
   PortalMonitorGpuRoute: typeof PortalMonitorGpuRoute
   PortalMonitorIdleRoute: typeof PortalMonitorIdleRoute
   PortalMonitorNetworkRoute: typeof PortalMonitorNetworkRoute
+  PortalFilesUploadTasksIdRoute: typeof PortalFilesUploadTasksIdRoute
   PortalEnvImagesIndexRoute: typeof PortalEnvImagesIndexRoute
+  PortalFilesUploadTasksIndexRoute: typeof PortalFilesUploadTasksIndexRoute
   PortalJobsCustomIndexRoute: typeof PortalJobsCustomIndexRoute
   PortalJobsInterIndexRoute: typeof PortalJobsInterIndexRoute
+  PortalJobsTensorboardIndexRoute: typeof PortalJobsTensorboardIndexRoute
 }
 
 const PortalRouteRouteChildren: PortalRouteRouteChildren = {
   PortalAccountRouteRoute: PortalAccountRouteRouteWithChildren,
+  PortalDeploymentsRouteRoute: PortalDeploymentsRouteRouteWithChildren,
   PortalMoreRouteRoute: PortalMoreRouteRouteWithChildren,
   PortalOverviewRouteRoute: PortalOverviewRouteRouteWithChildren,
   PortalTemplatesRouteRoute: PortalTemplatesRouteRouteWithChildren,
@@ -2250,9 +2681,12 @@ const PortalRouteRouteChildren: PortalRouteRouteChildren = {
   PortalMonitorGpuRoute: PortalMonitorGpuRoute,
   PortalMonitorIdleRoute: PortalMonitorIdleRoute,
   PortalMonitorNetworkRoute: PortalMonitorNetworkRoute,
+  PortalFilesUploadTasksIdRoute: PortalFilesUploadTasksIdRoute,
   PortalEnvImagesIndexRoute: PortalEnvImagesIndexRoute,
+  PortalFilesUploadTasksIndexRoute: PortalFilesUploadTasksIndexRoute,
   PortalJobsCustomIndexRoute: PortalJobsCustomIndexRoute,
   PortalJobsInterIndexRoute: PortalJobsInterIndexRoute,
+  PortalJobsTensorboardIndexRoute: PortalJobsTensorboardIndexRoute,
 }
 
 const PortalRouteRouteWithChildren = PortalRouteRoute._addFileChildren(

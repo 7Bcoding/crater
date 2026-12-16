@@ -19,7 +19,25 @@ func (cm *CronJobManager) GetCronjobConfigs(
 	spec []string,
 	status []model.CronJobConfigStatus,
 ) ([]*model.CronJobConfig, error) {
-	tx := query.GetDB().WithContext(ctx).Model(&model.CronJobConfig{})
+	configs, err := cm.GetSavedCronjobConfigs(ctx, names, types, spec, status)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadCleanupExecutionState(ctx, query.Q.DB(), configs); err != nil {
+		return nil, err
+	}
+	return configs, nil
+}
+
+// GetSavedCronjobConfigs lists persisted policies without querying the execution lock.
+func (cm *CronJobManager) GetSavedCronjobConfigs(
+	ctx context.Context,
+	names []string,
+	types []model.CronJobType,
+	spec []string,
+	status []model.CronJobConfigStatus,
+) ([]*model.CronJobConfig, error) {
+	tx := query.CronJobConfig.WithContext(ctx)
 	if len(names) > 0 {
 		tx = tx.Where(query.CronJobConfig.Name.In(names...))
 	}
@@ -38,8 +56,7 @@ func (cm *CronJobManager) GetCronjobConfigs(
 		})
 		tx = tx.Where(query.CronJobConfig.Status.In(cronStatus...))
 	}
-	ret := make([]*model.CronJobConfig, 0)
-	err := tx.Find(&ret).Error
+	ret, err := tx.Find()
 	if err != nil {
 		err := fmt.Errorf("CronJobManager.GetCronjobConfigs: %w", err)
 		klog.Error(err)

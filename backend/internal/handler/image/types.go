@@ -61,7 +61,8 @@ type (
 	}
 
 	DeleteKanikoByIDListRequest struct {
-		IDList []uint `json:"idList" binding:"required"`
+		IDList []uint                  `json:"idList" binding:"required"`
+		Action imageBuildRemovalAction `json:"action,omitempty" binding:"omitempty,oneof=cancel delete" enums:"cancel,delete"`
 	}
 
 	DeleteImageByIDRequest struct {
@@ -74,6 +75,7 @@ type (
 
 	GetKanikoRequest struct {
 		ImagePackName string `form:"name" binding:"required"`
+		ID            uint   `form:"id"`
 	}
 
 	GetKanikoPodRequest struct {
@@ -153,22 +155,28 @@ type (
 )
 
 type (
+	ListKanikoResponse struct {
+		KanikoInfoList []KanikoInfo `json:"kanikoList"`
+	}
+
 	ListImageResponse struct {
 		ImageInfoList []*ImageInfo `json:"imageList"`
 	}
 
 	GetKanikoResponse struct {
-		ID            uint              `json:"ID"`
-		ImageLink     string            `json:"imageLink"`
-		Status        model.BuildStatus `json:"status"`
-		BuildSource   model.BuildSource `json:"buildSource"`
-		CreatedAt     time.Time         `json:"createdAt"`
-		ImagePackName string            `json:"imagepackName"`
-		Description   string            `json:"description"`
-		Dockerfile    string            `json:"dockerfile"`
-		PodName       string            `json:"podName"`
-		PodNameSpace  string            `json:"podNameSpace"`
-		NodeName      string            `json:"nodeName"`
+		CanManage        bool              `json:"canManage"`
+		CanViewBuildLogs bool              `json:"canViewBuildLogs"`
+		ID               uint              `json:"ID"`
+		ImageLink        string            `json:"imageLink"`
+		Status           model.BuildStatus `json:"status"`
+		BuildSource      model.BuildSource `json:"buildSource"`
+		CreatedAt        time.Time         `json:"createdAt"`
+		ImagePackName    string            `json:"imagepackName"`
+		Description      string            `json:"description"`
+		Dockerfile       string            `json:"dockerfile"`
+		PodName          string            `json:"podName"`
+		PodNameSpace     string            `json:"podNameSpace"`
+		NodeName         string            `json:"nodeName"`
 	}
 
 	GetKanikoPodResponse struct {
@@ -230,12 +238,9 @@ type (
 		Archs         []string          `json:"archs"`
 	}
 
-	ListKanikoResponse struct {
-		KanikoInfoList []KanikoInfo `json:"kanikoList"`
-	}
-
 	ImageInfo struct {
 		ID               uint                  `json:"ID"`
+		ImageBuildID     *uint                 `json:"imageBuildID,omitempty"`
 		ImageLink        string                `json:"imageLink"`
 		Description      *string               `json:"description"`
 		CreatedAt        time.Time             `json:"createdAt"`
