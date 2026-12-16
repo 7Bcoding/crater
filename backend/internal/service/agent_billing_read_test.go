@@ -20,6 +20,11 @@ func TestAgentCostUsesSettlementPriceAndFreeWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	if err := db.AutoMigrate(&model.SystemConfig{}, &model.Resource{}); err != nil {
 		t.Fatal(err)
 	}

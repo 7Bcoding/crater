@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -110,7 +111,7 @@ func agentDataDownload(ctx context.Context, row *model.Dataset, publicPath strin
 	if row.ModelDatasetSourceID != nil {
 		scope = scope.Where(q.ModelDatasetSourceID.Eq(*row.ModelDatasetSourceID))
 	} else if public && isValidModelName(row.Name) &&
-		publicPath == modelDownloadStoragePath(modelDownloadBasePath(category), row.Name) {
+		publicPath == filepath.ToSlash(modelDownloadStoragePath(modelDownloadBasePath(category), row.Name)) {
 		scope = scope.Where(q.Path.Eq(publicPath))
 	} else {
 		return nil, nil

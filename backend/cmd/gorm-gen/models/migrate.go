@@ -2033,7 +2033,13 @@ func storageQuotaMigration() *gormigrate.Migration {
 		Rollback: func(tx *gorm.DB) error {
 			migrator := tx.Table("users").Migrator()
 			if migrator.HasColumn(&userStorageColumns{}, "SpaceQuota") {
-				if err := migrator.DropColumn(&userStorageColumns{}, "SpaceQuota"); err != nil {
+				// The SQLite migrator's table rewrite can retain columns after a multiline
+				// legacy definition. Native DROP COLUMN also preserves unrelated columns.
+				if tx.Name() == "sqlite" {
+					if err := tx.Exec("ALTER TABLE users DROP COLUMN space_quota").Error; err != nil {
+						return err
+					}
+				} else if err := migrator.DropColumn(&userStorageColumns{}, "SpaceQuota"); err != nil {
 					return err
 				}
 			}
