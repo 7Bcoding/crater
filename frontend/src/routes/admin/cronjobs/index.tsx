@@ -17,12 +17,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { t } from 'i18next'
-import { AlarmClockIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { RadarIcon, TimerResetIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -32,7 +31,6 @@ import {
 } from '@/services/api/system-config'
 import {
   CronJobConfig,
-  CronJobConfigStatus,
   apiAdminCronJobConfigStatus,
   apiJobScheduleAdmin,
 } from '@/services/api/vcjob'
@@ -48,6 +46,11 @@ export const Route = createFileRoute('/admin/cronjobs/')({
 })
 
 const JOB_CONFIGS = [
+  {
+    jobId: 'aggregate-resource-usage-daily',
+    jobName: 'cronPolicy.statisticsTitle',
+    jobType: 'patrol_function',
+  },
   {
     jobId: 'clean-long-time-job',
     jobName: 'cronPolicy.longTimeTitle',
@@ -97,7 +100,6 @@ function CronPolicy({ className }: { className?: string }) {
 
   const showGpuAnalysis = gpuStatus?.enabled ?? false
   const showBilling = billingStatus?.featureEnabled ?? false
-  const showPatrolTab = showGpuAnalysis || showBilling
 
   const jobsQuery = useQuery({
     queryKey: ['admin', 'cronjobs', 'configs'],
@@ -116,7 +118,7 @@ function CronPolicy({ className }: { className?: string }) {
   })
 
   const statusQuery = useQuery({
-    queryKey: ['admin', 'cronjobs', 'status'],
+    queryKey: ['admin', 'cronjobs', 'status', showGpuAnalysis, showBilling],
     queryFn: async () => {
       const visibleNames = JOB_CONFIGS.filter((job) => {
         if (job.jobId === 'trigger-gpu-analysis-job') return showGpuAnalysis
@@ -149,12 +151,6 @@ function CronPolicy({ className }: { className?: string }) {
     patrol_function: patrolJobs.map((j) => j.jobId),
   }
 
-  useEffect(() => {
-    if (!showPatrolTab && activeTab === 'patrol_function') {
-      setActiveTab('cleaner_function')
-    }
-  }, [activeTab, showPatrolTab])
-
   const renderJobCards = (jobs: typeof JOB_CONFIGS) => {
     if (jobsQuery.isLoading) {
       return (
@@ -165,7 +161,18 @@ function CronPolicy({ className }: { className?: string }) {
       )
     }
 
-    const jobData = jobsQuery.data || {}
+    if (jobsQuery.isError && !jobsQuery.data) {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+          {t('cronPolicy.loadFailed')}
+          <Button variant="outline" size="sm" onClick={() => jobsQuery.refetch()}>
+            {t('common.refresh')}
+          </Button>
+        </div>
+      )
+    }
+
+    const jobData = jobsQuery.data ?? {}
 
     return (
       <div className="grid gap-4 lg:grid-cols-2">
@@ -173,16 +180,19 @@ function CronPolicy({ className }: { className?: string }) {
           const config = jobData[job.jobId]
           if (!config) return null
 
-          const currentStatus =
-            (statusQuery.data?.[job.jobId]?.status as CronJobConfigStatus) || config.status
+          const liveStatus = statusQuery.data?.[job.jobId]
+          const currentStatus = liveStatus?.status ?? config.status
 
           return (
             <CronJobCard
               key={job.jobId}
               jobId={job.jobId}
               jobName={job.jobName}
-              jobType={job.jobType}
               status={currentStatus}
+              executing={liveStatus?.executing ?? config.executing}
+              scheduled={liveStatus?.scheduled}
+              nextRun={liveStatus?.next_run}
+              timezone={liveStatus?.timezone}
               spec={config.spec}
               params={config.config as Record<string, number | string | string[]>}
               onUpdate={() => {
@@ -197,45 +207,26 @@ function CronPolicy({ className }: { className?: string }) {
   }
 
   return (
-    <div className={cn('mx-auto flex w-full max-w-[1440px] flex-col gap-5', className)}>
+    <div className={cn('mx-auto flex w-full max-w-[1280px] flex-col gap-7 py-2', className)}>
+      <header>
+        <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+          {t('cronPolicy.title')}
+        </h1>
+        <p className="text-muted-foreground mt-1.5 text-sm">{t('cronPolicy.description')}</p>
+      </header>
       <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
-        <Card className="shadow-none">
-          <CardHeader className="gap-4">
-            <div className="flex items-center gap-2">
-              <AlarmClockIcon className="text-primary size-5" />
-              <CardTitle>{t('cronPolicy.title')}</CardTitle>
-            </div>
-            <CardDescription>{t('cronPolicy.description')}</CardDescription>
-            <TabsList
-              className={cn('grid w-full max-w-md', showPatrolTab ? 'grid-cols-2' : 'grid-cols-1')}
-            >
-              <TabsTrigger value="cleaner_function">
-                {t('cronPolicy.cleanerJobsTitle')}
-                <Badge variant="secondary" className="ml-1 h-5 min-w-5 px-1.5">
-                  {cleanerJobs.length}
-                </Badge>
-              </TabsTrigger>
-              {showPatrolTab && (
-                <TabsTrigger value="patrol_function">
-                  {t('cronPolicy.patrolJobsTitle')}
-                  <Badge variant="secondary" className="ml-1 h-5 min-w-5 px-1.5">
-                    {patrolJobs.length}
-                  </Badge>
-                </TabsTrigger>
-              )}
-            </TabsList>
-          </CardHeader>
-          <CardContent>
-            <TabsContent value="cleaner_function" className="mt-0">
-              {renderJobCards(cleanerJobs)}
-            </TabsContent>
-            {showPatrolTab && (
-              <TabsContent value="patrol_function" className="mt-0">
-                {renderJobCards(patrolJobs)}
-              </TabsContent>
-            )}
-          </CardContent>
-        </Card>
+        <TabsList className="h-10 w-full sm:w-fit">
+          <TabsTrigger value="cleaner_function" className="gap-2 px-3">
+            <TimerResetIcon aria-hidden />
+            {t('cronPolicy.cleanerJobsTitle')}
+          </TabsTrigger>
+          <TabsTrigger value="patrol_function" className="gap-2 px-3">
+            <RadarIcon aria-hidden />
+            {t('cronPolicy.patrolJobsTitle')}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="cleaner_function">{renderJobCards(cleanerJobs)}</TabsContent>
+        <TabsContent value="patrol_function">{renderJobCards(patrolJobs)}</TabsContent>
       </Tabs>
       <CronJobRecordsTable filteredJobNames={tabToJobNames[activeTab]} />
     </div>

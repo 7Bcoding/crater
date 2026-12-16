@@ -20,6 +20,7 @@ import { useAtomValue } from 'jotai'
 import {
   Activity,
   Calendar,
+  ChartLineIcon,
   Database,
   GpuIcon,
   List,
@@ -36,12 +37,15 @@ import DetailPage, { DetailPageCoreProps } from '@/components/layout/detail-page
 import GrafanaIframe from '@/components/layout/embed/grafana-iframe'
 // 引入新的通用组件
 import { StatisticsDashboard } from '@/components/statistics/statistics-dashboard'
+import TensorboardPanelList from '@/components/tensorboard/tensorboard-panel-list'
 
 import { Role } from '@/services/api/auth'
 import { apiGetUser } from '@/services/api/user'
 import { USER_BAN_STATUS_REFETCH_INTERVAL } from '@/services/api/user-ban'
+import { visibleUserFields } from '@/services/user-fields'
 
 import useIsAdmin from '@/hooks/use-admin'
+import { useUserFields } from '@/hooks/use-user-fields'
 
 import { getUserPseudonym } from '@/utils/pseudonym'
 import { atomUserInfo, globalHideUsername } from '@/utils/store'
@@ -55,10 +59,12 @@ import { UserJobsOverview } from './user-jobs'
 
 export default function UserDetail({ name, ...props }: DetailPageCoreProps & { name: string }) {
   const { t } = useTranslation()
+  const { fields, label: fieldLabel } = useUserFields()
   const hideUsername = useAtomValue(globalHideUsername)
   const currentUser = useAtomValue(atomUserInfo)
   const grafanaUser = useAtomValue(configGrafanaUserAtom)
   const isAdminView = useIsAdmin()
+  const isCurrentUserProfile = !isAdminView && currentUser?.name === name
   // TODO: 这两个标签页对应的能力尚未实现，先在正式版本中隐藏（管理员/用户视图都隐藏）。
   // 等 SharedItems / RecentActivity 真实可用后，再把该开关改为可配置项（feature flag / config）。
   const hideUnimplementedTabs = true
@@ -96,24 +102,23 @@ export default function UserDetail({ name, ...props }: DetailPageCoreProps & { n
     </div>
   )
 
-  // User basic information 保持不变
-  const info = [
-    {
-      icon: User,
-      title: t('userDetail.info.advisor.title'),
-      value: user?.teacher || t('userDetail.info.notSet'),
-    },
-    {
-      icon: Users,
-      title: t('userDetail.info.researchGroup.title'),
-      value: user?.group || t('userDetail.info.notSet'),
-    },
-    {
-      icon: Calendar,
-      title: t('userDetail.info.joinDate.title'),
-      value: <TimeDistance date={user?.createdAt} />,
-    },
-  ]
+  const privilegedProfile = isAdminView || currentUser?.name === name
+  const info = visibleUserFields(fields)
+    .filter((key) => key !== 'nickname' && (privilegedProfile || fields[key]?.showToAll))
+    .map((key) => {
+      const value = user?.[key]
+      const isTime = key === 'createdAt' || key === 'lastLoginAt' || key === 'expiredAt'
+      return {
+        icon: isTime ? Calendar : key === 'group' ? Users : User,
+        title: fieldLabel(key),
+        value:
+          isTime && value && Number.isFinite(Date.parse(value)) ? (
+            <TimeDistance date={value} />
+          ) : (
+            value || t('userDetail.info.notSet')
+          ),
+      }
+    })
 
   // Tab configuration
   const tabs = [
@@ -145,6 +150,17 @@ export default function UserDetail({ name, ...props }: DetailPageCoreProps & { n
       children: <UserJobsOverview username={name} />,
       scrollable: true,
     },
+    ...(isCurrentUserProfile
+      ? [
+          {
+            key: 'tensorboard',
+            icon: ChartLineIcon,
+            label: t('userDetail.tabs.tensorboard'),
+            children: <TensorboardPanelList />,
+            scrollable: true,
+          },
+        ]
+      : []),
     {
       key: 'ban-history',
       icon: ShieldBanIcon,

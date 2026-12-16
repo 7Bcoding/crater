@@ -2,6 +2,8 @@
 
 用户需要查看已保存身份、确认当前身份、筛选身份，或切换 `active_context` 时，按本流程操作。
 
+同一登录用户切换账户／队列时，使用 `account current`、`account ls` 和 `account use <name>`，流程见 [`crater-cli-auth-accounts`](crater-cli-auth-accounts.md)。
+
 **前置要求：先读取 `crater-cli-shared`（可能路径：[`../../crater-cli-shared/SKILL.md`](../../crater-cli-shared/SKILL.md)）。**
 
 ## 典型范例
@@ -57,7 +59,7 @@ crater auth switch --help
 `--json` 成功数据：
 
 - `data.active_context`：当前激活三元组。
-- `data.auth_infos`：筛选后的身份摘要数组。
+- `data.auth_infos`：筛选后的身份摘要数组，**不含** `token` 或 `refresh_token`。磁盘上的 `state.json` 会保存 token，但命令输出会过滤掉。
 
 ## `crater auth switch`
 
@@ -85,6 +87,7 @@ crater auth switch --help
 ## 常见判断
 
 - 要确认“当前登录的是谁”：用 `crater auth ls --json`，看 `active_context`。
+- `auth ls --json` 的身份条目**不含** `token` 或 `refresh_token`。这是输出过滤，不能用来判断磁盘上有没有 token。若后续命令提示未保存 token，按 `crater-cli-auth-login` 对同一三元组重新登录，不要去读 `state.json`。
 - 要切到另一个已保存身份：先 `ls` 再 `switch`，避免误切。
 - `switch` 失败且提示多个候选时，补齐更精确的 `--platform`、`--username`、`--mode`。
 - `auth_infos` 中没有目标身份时，需要先登录，而不是切换。

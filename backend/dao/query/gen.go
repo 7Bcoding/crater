@@ -26,6 +26,8 @@ var (
 	CronJobRecord           *cronJobRecord
 	CudaBaseImage           *cudaBaseImage
 	Dataset                 *dataset
+	FileUploadEvent         *fileUploadEvent
+	FileUploadSession       *fileUploadSession
 	GpuAnalysis             *gpuAnalysis
 	Image                   *image
 	ImageAccount            *imageAccount
@@ -37,10 +39,10 @@ var (
 	ModelDatasetSource      *modelDatasetSource
 	ModelDownload           *modelDownload
 	ModelDownloadSubmission *modelDownloadSubmission
-	PrequeueConfig          *prequeueConfig
 	QueueQuotaLimit         *queueQuotaLimit
 	Resource                *resource
 	ResourceNetwork         *resourceNetwork
+	ResourceUsageDaily      *resourceUsageDaily
 	ResourceVGPU            *resourceVGPU
 	SystemConfig            *systemConfig
 	User                    *user
@@ -61,6 +63,8 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	CronJobRecord = &Q.CronJobRecord
 	CudaBaseImage = &Q.CudaBaseImage
 	Dataset = &Q.Dataset
+	FileUploadEvent = &Q.FileUploadEvent
+	FileUploadSession = &Q.FileUploadSession
 	GpuAnalysis = &Q.GpuAnalysis
 	Image = &Q.Image
 	ImageAccount = &Q.ImageAccount
@@ -72,10 +76,10 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	ModelDatasetSource = &Q.ModelDatasetSource
 	ModelDownload = &Q.ModelDownload
 	ModelDownloadSubmission = &Q.ModelDownloadSubmission
-	PrequeueConfig = &Q.PrequeueConfig
 	QueueQuotaLimit = &Q.QueueQuotaLimit
 	Resource = &Q.Resource
 	ResourceNetwork = &Q.ResourceNetwork
+	ResourceUsageDaily = &Q.ResourceUsageDaily
 	ResourceVGPU = &Q.ResourceVGPU
 	SystemConfig = &Q.SystemConfig
 	User = &Q.User
@@ -97,6 +101,8 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		CronJobRecord:           newCronJobRecord(db, opts...),
 		CudaBaseImage:           newCudaBaseImage(db, opts...),
 		Dataset:                 newDataset(db, opts...),
+		FileUploadEvent:         newFileUploadEvent(db, opts...),
+		FileUploadSession:       newFileUploadSession(db, opts...),
 		GpuAnalysis:             newGpuAnalysis(db, opts...),
 		Image:                   newImage(db, opts...),
 		ImageAccount:            newImageAccount(db, opts...),
@@ -108,10 +114,10 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		ModelDatasetSource:      newModelDatasetSource(db, opts...),
 		ModelDownload:           newModelDownload(db, opts...),
 		ModelDownloadSubmission: newModelDownloadSubmission(db, opts...),
-		PrequeueConfig:          newPrequeueConfig(db, opts...),
 		QueueQuotaLimit:         newQueueQuotaLimit(db, opts...),
 		Resource:                newResource(db, opts...),
 		ResourceNetwork:         newResourceNetwork(db, opts...),
+		ResourceUsageDaily:      newResourceUsageDaily(db, opts...),
 		ResourceVGPU:            newResourceVGPU(db, opts...),
 		SystemConfig:            newSystemConfig(db, opts...),
 		User:                    newUser(db, opts...),
@@ -134,6 +140,8 @@ type Query struct {
 	CronJobRecord           cronJobRecord
 	CudaBaseImage           cudaBaseImage
 	Dataset                 dataset
+	FileUploadEvent         fileUploadEvent
+	FileUploadSession       fileUploadSession
 	GpuAnalysis             gpuAnalysis
 	Image                   image
 	ImageAccount            imageAccount
@@ -145,10 +153,10 @@ type Query struct {
 	ModelDatasetSource      modelDatasetSource
 	ModelDownload           modelDownload
 	ModelDownloadSubmission modelDownloadSubmission
-	PrequeueConfig          prequeueConfig
 	QueueQuotaLimit         queueQuotaLimit
 	Resource                resource
 	ResourceNetwork         resourceNetwork
+	ResourceUsageDaily      resourceUsageDaily
 	ResourceVGPU            resourceVGPU
 	SystemConfig            systemConfig
 	User                    user
@@ -172,6 +180,8 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		CronJobRecord:           q.CronJobRecord.clone(db),
 		CudaBaseImage:           q.CudaBaseImage.clone(db),
 		Dataset:                 q.Dataset.clone(db),
+		FileUploadEvent:         q.FileUploadEvent.clone(db),
+		FileUploadSession:       q.FileUploadSession.clone(db),
 		GpuAnalysis:             q.GpuAnalysis.clone(db),
 		Image:                   q.Image.clone(db),
 		ImageAccount:            q.ImageAccount.clone(db),
@@ -183,10 +193,10 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		ModelDatasetSource:      q.ModelDatasetSource.clone(db),
 		ModelDownload:           q.ModelDownload.clone(db),
 		ModelDownloadSubmission: q.ModelDownloadSubmission.clone(db),
-		PrequeueConfig:          q.PrequeueConfig.clone(db),
 		QueueQuotaLimit:         q.QueueQuotaLimit.clone(db),
 		Resource:                q.Resource.clone(db),
 		ResourceNetwork:         q.ResourceNetwork.clone(db),
+		ResourceUsageDaily:      q.ResourceUsageDaily.clone(db),
 		ResourceVGPU:            q.ResourceVGPU.clone(db),
 		SystemConfig:            q.SystemConfig.clone(db),
 		User:                    q.User.clone(db),
@@ -217,6 +227,8 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		CronJobRecord:           q.CronJobRecord.replaceDB(db),
 		CudaBaseImage:           q.CudaBaseImage.replaceDB(db),
 		Dataset:                 q.Dataset.replaceDB(db),
+		FileUploadEvent:         q.FileUploadEvent.replaceDB(db),
+		FileUploadSession:       q.FileUploadSession.replaceDB(db),
 		GpuAnalysis:             q.GpuAnalysis.replaceDB(db),
 		Image:                   q.Image.replaceDB(db),
 		ImageAccount:            q.ImageAccount.replaceDB(db),
@@ -228,10 +240,10 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		ModelDatasetSource:      q.ModelDatasetSource.replaceDB(db),
 		ModelDownload:           q.ModelDownload.replaceDB(db),
 		ModelDownloadSubmission: q.ModelDownloadSubmission.replaceDB(db),
-		PrequeueConfig:          q.PrequeueConfig.replaceDB(db),
 		QueueQuotaLimit:         q.QueueQuotaLimit.replaceDB(db),
 		Resource:                q.Resource.replaceDB(db),
 		ResourceNetwork:         q.ResourceNetwork.replaceDB(db),
+		ResourceUsageDaily:      q.ResourceUsageDaily.replaceDB(db),
 		ResourceVGPU:            q.ResourceVGPU.replaceDB(db),
 		SystemConfig:            q.SystemConfig.replaceDB(db),
 		User:                    q.User.replaceDB(db),
@@ -252,6 +264,8 @@ type queryCtx struct {
 	CronJobRecord           ICronJobRecordDo
 	CudaBaseImage           ICudaBaseImageDo
 	Dataset                 IDatasetDo
+	FileUploadEvent         IFileUploadEventDo
+	FileUploadSession       IFileUploadSessionDo
 	GpuAnalysis             IGpuAnalysisDo
 	Image                   IImageDo
 	ImageAccount            IImageAccountDo
@@ -263,10 +277,10 @@ type queryCtx struct {
 	ModelDatasetSource      IModelDatasetSourceDo
 	ModelDownload           IModelDownloadDo
 	ModelDownloadSubmission IModelDownloadSubmissionDo
-	PrequeueConfig          IPrequeueConfigDo
 	QueueQuotaLimit         IQueueQuotaLimitDo
 	Resource                IResourceDo
 	ResourceNetwork         IResourceNetworkDo
+	ResourceUsageDaily      IResourceUsageDailyDo
 	ResourceVGPU            IResourceVGPUDo
 	SystemConfig            ISystemConfigDo
 	User                    IUserDo
@@ -287,6 +301,8 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		CronJobRecord:           q.CronJobRecord.WithContext(ctx),
 		CudaBaseImage:           q.CudaBaseImage.WithContext(ctx),
 		Dataset:                 q.Dataset.WithContext(ctx),
+		FileUploadEvent:         q.FileUploadEvent.WithContext(ctx),
+		FileUploadSession:       q.FileUploadSession.WithContext(ctx),
 		GpuAnalysis:             q.GpuAnalysis.WithContext(ctx),
 		Image:                   q.Image.WithContext(ctx),
 		ImageAccount:            q.ImageAccount.WithContext(ctx),
@@ -298,10 +314,10 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		ModelDatasetSource:      q.ModelDatasetSource.WithContext(ctx),
 		ModelDownload:           q.ModelDownload.WithContext(ctx),
 		ModelDownloadSubmission: q.ModelDownloadSubmission.WithContext(ctx),
-		PrequeueConfig:          q.PrequeueConfig.WithContext(ctx),
 		QueueQuotaLimit:         q.QueueQuotaLimit.WithContext(ctx),
 		Resource:                q.Resource.WithContext(ctx),
 		ResourceNetwork:         q.ResourceNetwork.WithContext(ctx),
+		ResourceUsageDaily:      q.ResourceUsageDaily.WithContext(ctx),
 		ResourceVGPU:            q.ResourceVGPU.WithContext(ctx),
 		SystemConfig:            q.SystemConfig.WithContext(ctx),
 		User:                    q.User.WithContext(ctx),

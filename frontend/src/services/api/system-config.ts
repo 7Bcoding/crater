@@ -2,6 +2,28 @@
 import { apiV1Delete, apiV1Get, apiV1Post, apiV1Put } from '@/services/client'
 
 import { IResponse } from '../types'
+import type { UserFields } from '../user-fields'
+
+export interface AgentExecutionPolicy {
+  maxSteps: number
+  maxToolCalls: number
+  maxRepeatedToolCalls: number
+  maxConcurrentToolCalls: number
+  totalTimeoutSeconds: number
+  stepTimeoutSeconds: number
+  summaryReserveSeconds: number
+}
+
+interface AgentExecutionPolicyConfig {
+  policy: AgentExecutionPolicy
+  defaults: AgentExecutionPolicy
+}
+
+export const apiAdminGetAgentExecutionPolicy = () =>
+  apiV1Get<IResponse<AgentExecutionPolicyConfig>>('admin/system-config/agent-execution')
+
+export const apiAdminUpdateAgentExecutionPolicy = (policy: AgentExecutionPolicy) =>
+  apiV1Put<IResponse<AgentExecutionPolicyConfig>>('admin/system-config/agent-execution', policy)
 
 export interface ILLMConfig {
   baseUrl: string
@@ -17,13 +39,20 @@ export interface IGpuAnalysisStatus {
   enabled: boolean
 }
 
-export interface IPrequeueConfig {
-  backfillEnabled: boolean
+export interface IUserApprovalConfig {
+  enabled: boolean
+}
+
+export const apiAdminGetUserApprovalConfig = () =>
+  apiV1Get<IResponse<IUserApprovalConfig>>('admin/system-config/user-approval')
+
+export const apiAdminSetUserApprovalConfig = (enabled: boolean) =>
+  apiV1Put<IResponse<string>>('admin/system-config/user-approval', { enabled })
+
+export interface ISchedulerExtenderConfig {
+  schedulerExtenderEnabled: boolean
   queueQuotaEnabled: boolean
-  normalJobWaitingToleranceSeconds: number
-  activateTickerIntervalSeconds: number
-  maxTotalActivationsPerRound: number
-  prequeueCandidateSize: number
+  jobWaitingToleranceSeconds: number
 }
 
 export interface IModelDownloadLimitConfig {
@@ -41,6 +70,19 @@ export interface IAdminModelDownloadLimitConfig {
   maxSuccessfulDownloads: number
   whitelistUserIds: number[]
 }
+
+export interface ILargeFileUploadLimits {
+  maxPendingPerUser: number
+  maxActiveTotal: number
+}
+
+const largeFileUploadLimitsPath = 'admin/system-config/large-file-upload-limits'
+
+export const apiAdminGetLargeFileUploadLimits = () =>
+  apiV1Get<IResponse<ILargeFileUploadLimits>>(largeFileUploadLimitsPath)
+
+export const apiAdminUpdateLargeFileUploadLimits = (data: ILargeFileUploadLimits) =>
+  apiV1Put<IResponse<ILargeFileUploadLimits>>(largeFileUploadLimitsPath, data)
 
 export interface IPodBandwidthConfig {
   enabled: boolean
@@ -121,13 +163,13 @@ export const apiAdminGetGpuAnalysisStatus = () =>
 export const apiAdminSetGpuAnalysisStatus = (enable: boolean) =>
   apiV1Put<IResponse<string>>('admin/system-config/gpu-analysis', { enable })
 
-/** 获取预排队配置 */
-export const apiAdminGetPrequeueConfig = () =>
-  apiV1Get<IResponse<IPrequeueConfig>>('admin/system-config/prequeue')
+/** 获取调度插件配置 */
+export const apiAdminGetSchedulerExtenderConfig = () =>
+  apiV1Get<IResponse<ISchedulerExtenderConfig>>('admin/system-config/scheduler-extender')
 
-/** 更新预排队配置 */
-export const apiAdminUpdatePrequeueConfig = (data: IPrequeueConfig) =>
-  apiV1Put<IResponse<string>>('admin/system-config/prequeue', data)
+/** 更新调度插件配置 */
+export const apiAdminUpdateSchedulerExtenderConfig = (data: ISchedulerExtenderConfig) =>
+  apiV1Put<IResponse<string>>('admin/system-config/scheduler-extender', data)
 
 /** 获取当前账号的模型与数据集下载额度及白名单豁免状态 */
 export const apiGetModelDownloadLimitConfig = () =>
@@ -175,3 +217,5 @@ export const apiAdminGrantAllUsersExtraBalance = (data: IGrantAllUsersExtraBalan
     'admin/system-config/billing/extra-balance-all',
     data
   )
+
+export const apiGetUserFields = () => apiV1Get<IResponse<UserFields>>('system-config/user-fields')

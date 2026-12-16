@@ -2,7 +2,8 @@
   "Links": {
     "userGuide": "ユーザーガイド",
     "adminGuide": "管理者ガイド",
-    "getStarted": "利用開始"
+    "getStarted": "利用開始",
+    "latestOnlineDocs": "ここをクリックして最新のオンラインドキュメントを見る"
   },
   "Fumadocs": {
     "search": "検索",
@@ -14,7 +15,8 @@
     "nextPage": "次のページ",
     "previousPage": "前のページ",
     "chooseTheme": "テーマを選択",
-    "editOnGithub": "GitHub で編集"
+    "editOnGithub": "GitHub で編集",
+    "viewLatestDocs": "最新のドキュメントを見る"
   },
   "HeroSection": {
     "title": "Crater・クラウドネイティブ AI コンピューティングプラットフォーム",
@@ -27,7 +29,7 @@
     "altText": "Crater プラットフォーム"
   },
   "Footer": {
-    "copyright": "© {year} Crater. All rights reserved.",
+    "copyright": "著作権 2023-{year} The Crater Project Team, RAIDS-Lab。",
     "product": {
       "title": "製品",
       "features": "機能",
@@ -243,12 +245,28 @@
     "close": "検索を閉じる",
     "select": "選択",
     "noResults": "結果が見つかりませんでした",
-    "poweredBy": "検索エンジン: ",
+    "poweredBy": "検索エンジン：",
     "untitled": "タイトルなし"
   },
   "CraterChartVersionNotice": {
     "message": "このバージョン番号は Helm Chart の設定バージョンであり、<link>Chart.yaml</link> から抽出されたものです。システムが正常に動作するには、Crater 関連コンポーネントのイメージバージョンと一致する必要があります。",
     "version": "（現在のバージョン：{version}）",
     "fallback": "バージョン番号を自動的に取得できません。バージョンの一致を確認するには、<link>Chart.yaml</link> を参照してください。"
+  },
+  "EmbeddedDocsNotice": {
+    "description": "オンライン版は現在のソフトウェアバージョンと異なる場合があります。",
+    "viewLatest": "最新のオンラインドキュメントを見る",
+    "buildVersion": "ソフトウェア：{version}、同梱ドキュメント：{docs}。",
+    "missingSnapshot": "ソフトウェア {version} の独立したドキュメントスナップショットがないため、このイメージのソースに同梱された {fallback} を表示しています。"
+  },
+  "DocsVersion": {
+    "stable": "安定版",
+    "archived": "過去のバージョン",
+    "development": "開発版",
+    "developmentNotice": "開発版ドキュメントは main に追従して更新されるため、未リリースの機能が含まれる場合があります。",
+    "releaseNotice": "このドキュメントは Crater {version} 向けです。",
+    "missingPage": "選択したバージョンには該当ページがないため、そのバージョンのドキュメントトップページを開きました。",
+    "latest": "最新リリースを見る",
+    "searchScope": "{version} のドキュメントを検索"
   }
 }

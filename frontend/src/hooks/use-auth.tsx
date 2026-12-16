@@ -6,13 +6,26 @@ import { toast } from 'sonner'
 
 import Loading from '@/components/placeholder/loading-spinner'
 
-import { IAuthResponse, ILogin, IUserContext, apiCheckToken, apiLogin } from '@/services/api/auth'
+import {
+  IAuthResponse,
+  ILogin,
+  IUserContext,
+  apiCheckToken,
+  apiLogin,
+  restoreAuthSession,
+} from '@/services/api/auth'
+import { getAuthErrorMessage } from '@/services/auth-errors'
+import {
+  clearAuthSession,
+  getAuthSession,
+  observeAuthDocument,
+  replaceAuthSession,
+  requireAuthSession,
+} from '@/services/auth-session'
 import { IResponse } from '@/services/types'
 
 import { logger } from '@/utils/loglevel'
 import {
-  ACCESS_TOKEN_KEY,
-  REFRESH_TOKEN_KEY,
   UserInfo,
   atomBackendVersion,
   atomUserContext,
@@ -26,7 +39,7 @@ export interface RouterAuthState {
   user?: UserInfo | null
   context?: IUserContext | null
   login: (auth: ILogin) => Promise<IResponse<IAuthResponse>>
-  logout: () => void
+  logout: () => Promise<void>
 }
 
 const AuthContext = createContext<RouterAuthState | undefined>(undefined)
@@ -44,8 +57,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Restore auth state on app load
   useEffect(() => {
-    apiCheckToken()
+    let unsubscribe: () => void
+    let session: ReturnType<typeof getAuthSession>
+    try {
+      unsubscribe = observeAuthDocument()
+      session = getAuthSession()
+    } catch (error) {
+      toast.error(getAuthErrorMessage(error))
+      setIsLoading(false)
+      return
+    }
+    restoreAuthSession()
       .then(({ data }) => {
+        if (getAuthSession() !== session) return
         if (data == undefined || data == null) {
           // No auth data means user is not authenticated
           logger.info('No auth data found, user not authenticated')
@@ -63,7 +87,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsAuthenticated(true)
       })
       .catch((error) => {
+        if (getAuthSession() !== session) return
         logger.error('Failed to check auth token:', error)
+        toast.error(getAuthErrorMessage(error))
         setUser(undefined)
         setContext(undefined)
         setBackendVersion(undefined)
@@ -72,6 +98,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .finally(() => {
         setIsLoading(false)
       })
+    return unsubscribe
   }, [setContext, setUser, setBackendVersion])
 
   // Show loading state while checking auth
@@ -80,23 +107,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const login = async (auth: ILogin) => {
-    return apiLogin(auth).then((res) => {
-      const { accessToken, refreshToken, ...data } = res.data
-      localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
-      localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+    const previous = getAuthSession()
+    const res = await apiLogin(auth)
+    requireAuthSession(previous)
+    const { accessToken, refreshToken } = res.data
+    await replaceAuthSession(accessToken, refreshToken, previous)
+    const session = getAuthSession()
+
+    try {
+      // Fetch session metadata through the existing check API after saving the tokens.
+      const { data } = await apiCheckToken()
+      requireAuthSession(session)
+      if (data == null) {
+        throw new Error('No authenticated session returned by auth/check')
+      }
       setUser({ ...data.user, space: data.context.space })
       setContext(data.context)
       setBackendVersion(data.version)
       setIsAuthenticated(true)
-      return res
-    })
+      return { ...res, data: { ...res.data, user: data.user, context: data.context } }
+    } catch (error) {
+      if (getAuthSession() === session) {
+        await clearAuthSession(session)
+        setUser(undefined)
+        setContext(undefined)
+        setBackendVersion(undefined)
+        setIsAuthenticated(false)
+      }
+      throw error
+    }
   }
 
-  const logout = () => {
+  const logout = async () => {
+    await clearAuthSession()
     setIsAuthenticated(false)
     setLastView('portal')
-    localStorage.removeItem(ACCESS_TOKEN_KEY)
-    localStorage.removeItem(REFRESH_TOKEN_KEY)
     setUser(undefined)
     setContext(undefined)
     setBackendVersion(undefined)

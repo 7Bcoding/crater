@@ -16,7 +16,7 @@
 // i18n-processed-v1.1.0
 import React, { JSX, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { CopyButton } from '@/components/button/copy-button'
@@ -32,18 +32,22 @@ const highlightCache = new Map<string, any[]>()
 
 interface MarkdownRendererProps {
   children: string
+  components?: Components
+  className?: string
 }
 
 // 使用React.memo来避免不必要的重渲染
-export const MarkdownRenderer = React.memo(({ children }: MarkdownRendererProps) => {
-  return (
-    <div className="space-y-3">
-      <Markdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
-        {children}
-      </Markdown>
-    </div>
-  )
-})
+export const MarkdownRenderer = React.memo(
+  ({ children, components, className }: MarkdownRendererProps) => {
+    return (
+      <div className={cn('space-y-3', className)}>
+        <Markdown remarkPlugins={[remarkGfm]} components={{ ...COMPONENTS, ...components }}>
+          {children}
+        </Markdown>
+      </div>
+    )
+  }
+)
 MarkdownRenderer.displayName = 'MarkdownRenderer'
 
 interface HighlightedPreProps extends React.HTMLAttributes<HTMLPreElement> {
@@ -195,7 +199,7 @@ const ShikiCodeBlock = React.memo(
     const preClass = useMemo(
       () =>
         cn(
-          'overflow-x-scroll rounded-md border bg-background/50 p-4 font-mono text-sm [scrollbar-width:none]',
+          'max-w-full overflow-x-auto rounded-md border bg-background/50 p-4 font-mono text-sm',
           className
         ),
       [className]
@@ -310,14 +314,26 @@ const COMPONENTS = {
   a: withClass('a', 'text-primary underline underline-offset-2'),
   blockquote: withClass('blockquote', 'border-l-2 border-primary pl-4'),
   code: Code,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  pre: ({ children }: any) => children,
+  pre: ({ children }: { children?: React.ReactNode }) => {
+    const [code] = React.Children.toArray(children)
+    return React.isValidElement<{ className?: string }>(code) &&
+      /language-\w+/.test(code.props.className ?? '') ? (
+      children
+    ) : (
+      <pre className="bg-muted max-w-full overflow-x-auto rounded-md p-4 font-mono text-sm">
+        {children}
+      </pre>
+    )
+  },
   ol: withClass('ol', 'list-decimal space-y-2 pl-6'),
   ul: withClass('ul', 'list-disc space-y-2 pl-6'),
   li: withClass('li', 'my-1.5'),
-  table: withClass(
-    'table',
-    'w-full border-collapse overflow-y-auto rounded-md border border-foreground/20'
+  table: ({ children, className, ...props }: React.ComponentProps<'table'>) => (
+    <div className="border-foreground/20 w-full max-w-full min-w-0 overflow-x-auto rounded-md border">
+      <table {...props} className={cn('w-full border-collapse', className)}>
+        {children}
+      </table>
+    </div>
   ),
   th: withClass(
     'th',

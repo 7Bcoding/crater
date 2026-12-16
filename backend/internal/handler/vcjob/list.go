@@ -1,7 +1,10 @@
 package vcjob
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +18,9 @@ import (
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
 	"github.com/raids-lab/crater/internal/bizerr"
+	"github.com/raids-lab/crater/internal/pagination"
 	"github.com/raids-lab/crater/internal/resputil"
+	vcjobservice "github.com/raids-lab/crater/internal/service/vcjob"
 	"github.com/raids-lab/crater/internal/util"
 )
 
@@ -23,6 +28,7 @@ const (
 	allJobsDefaultDays  = 7
 	userJobsDefaultDays = 30
 	jobMaxSearchRunes   = 128
+	jobMaxPhaseValues   = 20
 )
 
 type jobListScope struct {
@@ -30,17 +36,24 @@ type jobListScope struct {
 	AccountID *uint
 }
 
+func selfJobScope(c *gin.Context) jobListScope {
+	token := util.GetToken(c)
+	return jobListScope{UserID: &token.UserID, AccountID: &token.AccountID}
+}
+
 type jobListQuery struct {
-	Page          int      `form:"page,default=1" binding:"min=1"`
-	PageSize      int      `form:"page_size,default=10" binding:"min=1,max=200"`
-	Sort          string   `form:"sort"`
-	Search        string   `form:"search"`
-	Days          *int     `form:"days" binding:"omitempty,eq=-1|gt=0"`
-	JobTypes      []string `form:"job_type" binding:"max=20,dive,required"`
-	ScheduleTypes []int    `form:"schedule_type" binding:"max=20,dive,oneof=0 1"`
-	Statuses      []string `form:"status" binding:"max=20,dive,required"`
-	Node          *string  `form:"node"`
-	sorts         []jobSort
+	Page           int      `form:"page,default=1" binding:"min=1"`
+	PageSize       int      `form:"page_size,default=10" binding:"min=1,max=200"`
+	Sort           string   `form:"sort"`
+	Search         string   `form:"search"`
+	Days           *int     `form:"days" binding:"omitempty,eq=-1|gt=0"`
+	IncludeRunning bool     `form:"include_running"`
+	Summary        string   `form:"summary" binding:"omitempty,oneof=submissions"`
+	JobTypes       []string `form:"job_type" binding:"max=20,dive,required"`
+	Statuses       []string `form:"status" binding:"max=20,dive,required"`
+	Phases         []string `form:"phase" binding:"max=20,dive,required"`
+	Node           *string  `form:"node"`
+	sorts          []jobSort
 }
 
 type jobSort struct {
@@ -52,6 +65,12 @@ func bindJobListQuery(c *gin.Context, withSort bool) (jobListQuery, error) {
 	var request jobListQuery
 	if err := c.ShouldBindQuery(&request); err != nil {
 		return jobListQuery{}, bizerr.BadRequest.ParameterError.Wrap(err, "invalid job list query")
+	}
+	if len(request.Phases) > 0 {
+		request.Phases = strings.SplitN(strings.Join(request.Phases, ","), ",", jobMaxPhaseValues+1)
+		if len(request.Phases) > jobMaxPhaseValues {
+			return jobListQuery{}, bizerr.BadRequest.ParameterError.New("phase accepts at most " + strconv.Itoa(jobMaxPhaseValues) + " values")
+		}
 	}
 	request.Search = strings.TrimSpace(request.Search)
 	if utf8.RuneCountInString(request.Search) > jobMaxSearchRunes {
@@ -95,8 +114,8 @@ func parseJobSort(raw string) ([]jobSort, error) {
 		return []jobSort{{field: "createdAt", descending: true}, {field: "id", descending: true}}, nil
 	}
 	allowed := map[string]struct{}{
-		"name": {}, "jobName": {}, "owner": {}, "queue": {}, "jobType": {},
-		"scheduleType": {}, "status": {}, "billedPointsTotal": {}, "createdAt": {},
+		"id": {}, "name": {}, "jobName": {}, "owner": {}, "queue": {}, "jobType": {},
+		"status": {}, "phase": {}, "billedPointsTotal": {}, "createdAt": {},
 		"startedAt": {}, "completedAt": {},
 	}
 	parts := strings.Split(raw, ",")
@@ -117,11 +136,17 @@ func parseJobSort(raw string) ([]jobSort, error) {
 		seen[name] = struct{}{}
 		sorts = append(sorts, jobSort{field: name, descending: descending})
 	}
-	sorts = append(sorts, jobSort{field: "id", descending: true})
+	if _, phaseSort := seen["phase"]; phaseSort {
+		if _, explicitCreatedAt := seen["createdAt"]; !explicitCreatedAt {
+			sorts = append(sorts, jobSort{field: "createdAt", descending: true})
+		}
+	}
+	if _, explicitID := seen["id"]; !explicitID {
+		sorts = append(sorts, jobSort{field: "id", descending: true})
+	}
 	return sorts, nil
 }
 
-//nolint:misspell // Volcano exposes this phase as "Cancelled".
 func validateJobListEnums(request *jobListQuery) error {
 	for _, value := range request.JobTypes {
 		switch value {
@@ -131,11 +156,13 @@ func validateJobListEnums(request *jobListQuery) error {
 		}
 	}
 	for _, value := range request.Statuses {
-		switch value {
-		case "Prequeue", "Pending", "Aborting", "Aborted", "Running", "Restarting", "Completing",
-			"Completed", "Terminating", "Terminated", "Failed", "Deleted", "Freed", "Cancelled":
-		default:
+		if !validRawJobStatus(value) {
 			return bizerr.BadRequest.ParameterError.New("unsupported status " + strconv.Quote(value))
+		}
+	}
+	for _, value := range request.Phases {
+		if !validJobFilterPhase(value) {
+			return bizerr.BadRequest.ParameterError.New("unsupported phase " + strconv.Quote(value))
 		}
 	}
 	return nil
@@ -152,6 +179,10 @@ func findJobs(
 		Preload(query.Job.Account)
 	fields := jobSortFields()
 	for _, sort := range request.sorts {
+		if sort.field == "phase" {
+			q = q.Order(jobFilterPhaseSortExpr(sort.descending))
+			continue
+		}
 		expression := fields[sort.field]
 		if sort.descending {
 			q = q.Order(expression.Desc())
@@ -159,7 +190,7 @@ func findJobs(
 			q = q.Order(expression.Asc())
 		}
 	}
-	return q.FindByPage(request.offset(), request.PageSize)
+	return pagination.FindPage(q, request.offset(), request.PageSize)
 }
 
 func applyJobFilters(
@@ -171,28 +202,26 @@ func applyJobFilters(
 	j := query.Job
 	u := query.User
 	a := query.Account
-	q := j.WithContext(ctx).
-		Select(j.ALL).
-		LeftJoin(u, j.UserID.EqCol(u.ID)).
-		LeftJoin(a, j.AccountID.EqCol(a.ID))
-
-	if scope.UserID != nil {
-		q = q.Where(j.UserID.Eq(*scope.UserID))
-	}
-	if scope.AccountID != nil {
-		q = q.Where(j.AccountID.Eq(*scope.AccountID))
-	}
+	q := vcjobservice.ListableJobs(ctx, query.Q, scope.AccountID, scope.UserID)
 	if days := request.days(defaultDays); days != -1 {
-		q = q.Where(j.CreationTimestamp.Gte(time.Now().AddDate(0, 0, -days)))
+		withinRange := j.CreationTimestamp.Gte(time.Now().AddDate(0, 0, -days))
+		if request.IncludeRunning {
+			withinRange = field.Or(withinRange, j.Status.Eq("Running"))
+		}
+		q = q.Where(withinRange)
 	}
 	if len(request.JobTypes) > 0 {
 		q = q.Where(j.JobType.In(request.JobTypes...))
 	}
-	if len(request.ScheduleTypes) > 0 {
-		q = q.Where(j.ScheduleType.In(request.ScheduleTypes...))
-	}
 	if len(request.Statuses) > 0 {
 		q = q.Where(j.Status.In(request.Statuses...))
+	}
+	if len(request.Phases) > 0 {
+		values := make([]driver.Valuer, len(request.Phases))
+		for i, phase := range request.Phases {
+			values[i] = sql.NullString{String: phase, Valid: true}
+		}
+		q = q.Where(vcjobservice.JobFilterPhaseExpr().In(values...))
 	}
 	if request.Node != nil {
 		q = q.Where(gen.Cond(datatypes.JSONArrayQuery("nodes").Contains(*request.Node))...)
@@ -221,7 +250,6 @@ func jobSortFields() map[string]field.OrderExpr {
 		"owner":             query.User.Nickname,
 		"queue":             query.Account.Nickname,
 		"jobType":           j.JobType,
-		"scheduleType":      j.ScheduleType,
 		"status":            j.Status,
 		"billedPointsTotal": j.BilledPointsTotal,
 		"createdAt":         j.CreationTimestamp,
@@ -242,33 +270,36 @@ func findJobFacets(
 	if err != nil {
 		return nil, err
 	}
-	scheduleRequest := jobFacetQuery(request, "schedule_type")
-	schedules, err := scanJobIntFacet(ctx, scope, &scheduleRequest, defaultDays, &query.Job.ScheduleType)
-	if err != nil {
-		return nil, err
-	}
 	statusRequest := jobFacetQuery(request, "status")
 	statuses, err := scanJobStringFacet(ctx, scope, &statusRequest, defaultDays, &query.Job.Status)
 	if err != nil {
 		return nil, err
 	}
+	phaseRequest := jobFacetQuery(request, "phase")
+	phases, err := scanJobPhaseFacet(ctx, scope, &phaseRequest, defaultDays)
+	if err != nil {
+		return nil, err
+	}
 	result := map[string][]resputil.FacetItem{
-		"job_type":      types,
-		"schedule_type": schedules,
-		"status":        statuses,
+		"job_type": types,
+		"status":   statuses,
+		"phase":    phases,
 	}
 	if !includeOverview {
 		return result, nil
 	}
-	runningRequest := *request
-	runningRequest.Statuses = []string{"Running"}
+	if request.Summary == "submissions" {
+		result["submitter"], err = scanJobSubmitterFacet(ctx, scope, request, defaultDays)
+		return result, err
+	}
+	// Running-only summaries still honor the requested status and phase filters.
 	result["owner"], err = scanJobStringFacet(
-		ctx, scope, &runningRequest, defaultDays, &query.User.Nickname,
+		ctx, scope, request, defaultDays, &query.User.Nickname, query.Job.Status.Eq("Running"),
 	)
 	if err != nil {
 		return nil, err
 	}
-	result["gpu_resource"], err = scanJobGPUResourceFacet(ctx, scope, &runningRequest, defaultDays)
+	result["gpu_resource"], err = scanJobGPUResourceFacet(ctx, scope, request, defaultDays)
 	return result, err
 }
 
@@ -277,10 +308,10 @@ func jobFacetQuery(source *jobListQuery, facet string) jobListQuery {
 	switch facet {
 	case "job_type":
 		request.JobTypes = nil
-	case "schedule_type":
-		request.ScheduleTypes = nil
 	case "status":
 		request.Statuses = nil
+	case "phase":
+		request.Phases = nil
 	}
 	return request
 }
@@ -291,12 +322,14 @@ func scanJobStringFacet(
 	request *jobListQuery,
 	defaultDays int,
 	group *field.String,
+	conditions ...gen.Condition,
 ) ([]resputil.FacetItem, error) {
 	rows := make([]struct {
 		Value string
 		Count int64
 	}, 0)
 	err := applyJobFilters(ctx, scope, request, defaultDays).
+		Where(conditions...).
 		Select(group.As("value"), query.Job.ID.Count().As("count")).
 		Group(group).
 		Order(query.Job.ID.Count().Desc(), group.Asc()).
@@ -311,28 +344,34 @@ func scanJobStringFacet(
 	return items, nil
 }
 
-func scanJobIntFacet(
+func scanJobSubmitterFacet(
 	ctx context.Context,
 	scope jobListScope,
 	request *jobListQuery,
 	defaultDays int,
-	group *field.Int,
 ) ([]resputil.FacetItem, error) {
+	j, u := query.Job, query.User
 	rows := make([]struct {
-		Value int
-		Count int64
+		UserID   uint
+		Username string
+		Nickname string
+		Count    int64
 	}, 0)
 	err := applyJobFilters(ctx, scope, request, defaultDays).
-		Select(group.As("value"), query.Job.ID.Count().As("count")).
-		Group(group).
-		Order(query.Job.ID.Count().Desc(), group.Asc()).
+		Select(j.UserID, u.Name.As("username"), u.Nickname, j.ID.Count().As("count")).
+		Group(j.UserID, u.Name, u.Nickname).
+		Order(j.ID.Count().Desc(), j.UserID.Asc()).
 		Scan(&rows)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]resputil.FacetItem, len(rows))
-	for index, row := range rows {
-		items[index] = resputil.FacetItem{Value: strconv.Itoa(row.Value), Count: row.Count}
+	for i, row := range rows {
+		items[i] = resputil.FacetItem{
+			Value: strconv.FormatUint(uint64(row.UserID), 10),
+			Label: cmp.Or(row.Nickname, row.Username),
+			Count: row.Count,
+		}
 	}
 	return items, nil
 }
@@ -345,6 +384,7 @@ func scanJobGPUResourceFacet(
 ) ([]resputil.FacetItem, error) {
 	items := make([]resputil.FacetItem, 0)
 	err := applyJobFilters(ctx, scope, request, defaultDays).
+		Where(query.Job.Status.Eq("Running")).
 		UnderlyingDB().
 		Joins("CROSS JOIN LATERAL jsonb_each_text(jobs.resources) AS resource(key, value)").
 		Where("resource.key LIKE ?", "nvidia.com/%").

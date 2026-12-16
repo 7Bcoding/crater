@@ -6,6 +6,9 @@ This document is the starting point for contributing to the Crater monorepo. It 
 
 If you are new to Crater, read this file in order once. During day-to-day work, use it as a checklist and jump into the relevant module `CONTRIBUTING` before editing code.
 
+> [!IMPORTANT]
+> **AI-assisted development requires the Crater developer Skills.** Before using an AI tool to contribute, install the repository's `crater-devel-*` Skills and ensure the agent loads `crater-devel-shared` and the relevant task Skills. See [Agent Skills](#agent-skills) for installation instructions. Skills guide the workflow; they do not replace this document or the contributor's responsibility to review and verify the changes.
+
 ## How The Docs Fit Together
 
 - **README** files are for users. They explain what Crater is, how to use it, and how to deploy it.
@@ -183,7 +186,7 @@ git pull origin main
 
 ### Branch prefixes and commit types
 
-Before creating a task branch, choose the **type** for your change from the table below and use the matching prefix in the branch name (such as `feature/` or `fix/`). Commit subjects use the same types.
+Before creating a task branch, choose the **type** for your change from the table below and use the matching prefix in the branch name (such as `feature/` or `fix/`). The prefix identifies the change type, not its author or development tool: do not use personal, account, or AI-tool prefixes such as `zhangsan/` or `codex/`, or prepend them to a type prefix. This applies equally to human-created and Agent-created branches. Commit subjects use the same types.
 
 | type | Branch prefix | Meaning |
 |------|---------------|---------|
@@ -224,6 +227,7 @@ These rules apply in every module:
 - **Use the project copyright owner in new license headers**. Starting from June 2026, new or updated file-level copyright headers and NOTICE files should use `The Crater Project Team, RAIDS-Lab` regardless of where the contributor comes from. Use the correct year for the file header: for example, a file first published in 2026 should use `Copyright 2026 The Crater Project Team, RAIDS-Lab`, while project-level notices may use a project year range such as `2023-2026`.
 - **Never commit secrets**: no keys, tokens, passwords, internal IPs, kubeconfigs, certificates, or production credentials.
 - **Ask when unsure**. If a rule or context is missing, clarify instead of guessing.
+- **Keep the `main` / tag publish split**. Publish workflows must follow [Publish Workflows](#publish-workflows): `main` updates one set of artifacts, exact `vX.Y.Z` tags another. Do not use GitHub Release events as triggers.
 - **Suggest rule changes openly**. If an existing rule would hurt quality, architecture, or security in a specific case, point it out and propose updating the relevant document instead of silently violating it.
 
 ## Verify Before Commit Or Push
@@ -326,8 +330,9 @@ The PR description must be **bilingual Markdown** and cover:
 - **Intent**: one-sentence summary and motivation if any.
 - **Core changes**: grouped by what changed, not merely by file.
 - **Test verification**: only checks actually performed, clearly separating automation/AI checks from developer manual checks.
-- **Screenshots**: required for frontend / UI changes, showing the affected interface state(s).
-- **Other notes**: optional special risks, migration notes, rollout notes, or compatibility notes.
+- **Screenshots**: frontend / UI changes should provide actual interface screenshots in the PR description or a PR comment; explain when there is no meaningful visible change or a screenshot cannot be captured. For other changes, actual-execution screenshots are recommended when they materially help review, for example CLI output. Verification screenshots must come from an actual browser or real execution: an Agent may operate the real environment and capture them, but AI-generated or simulated images are not acceptable evidence, and Agent-captured results belong under AI checks rather than developer manual checks. Missing or incomplete screenshots warrant a brief reminder in the review overview, not a code finding, inline comment, or a merge-blocking recommendation solely on that basis. Screenshots used only by the PR should be uploaded as PR attachments instead of committed to the repository; unrelated committed files remain a separate change-scope issue.
+- **Configuration compatibility**: every development PR must state whether it supports the current formal version’s configuration files, identify the Chart baseline, and give the basis for that conclusion. If choosing incompatibility, explain the design goal, tradeoffs, and why retaining compatibility was not chosen, then summarize upgrade requirements and the maintenance-team decision. Follow the [image compatibility rules](#image-compatibility-with-released-charts). For changes with no runtime or configuration impact, state that compatibility is unaffected and why.
+- **Other notes**: other special risks, migration notes, or rollout notes when applicable.
 - **Related issues**: GitHub-recognizable references such as `Resolve #208`, one per line when applicable.
 
 Keep the description short when the change is simple. Agent-specific PR description workflow lives in `skills/crater-devel-shared/SKILL.md`; the template and examples live in `skills/crater-devel-shared/references/pr-description-template.md`.
@@ -338,9 +343,32 @@ Before opening or updating a PR, run the relevant local review path for the chan
 
 After creating the PR, check workflow status. The PR may need multiple rounds of iteration with Copilot review or human review. An Agent may fetch the PR link itself or ask the developer for it, inspect review comments, judge whether each suggestion is correct and worth changing, then propose a modification plan. Do not apply review-driven code changes until the developer has discussed and approved the plan.
 
+## Publish Workflows
+
+Publishing follows two tracks: development images from `main` and versioned artifacts from release tags. Published tags identify fixed source commits.
+
+- **`main` updates** (with each workflow's path filters): frontend, backend, and storage push development images to GHCR. Chart changes accumulate until release preparation.
+- **Exact `vX.Y.Z` tags**: image workflows publish version-tagged artifacts, and Helm publishes the chart to GHCR OCI. Both `version` and `appVersion` in `charts/crater/Chart.yaml` must equal the tag version. CLI stages npm packages through trusted publishing; a maintainer approves them on npm before they become public.
+- **GitHub Release** provides optional release notes. The push events above trigger artifact publishing; images and charts are distributed through GHCR and CLI packages through npm.
+
+### Release Preparation And Verification
+
+- The maintenance team coordinates shared release version bumps. Developers must discuss and agree on the release version with the team before changing Chart `version` / `appVersion`.
+- The maintenance team chooses the three-part release version (`major.minor.patch`) from all changes since the previous formal release, following [charts/CONTRIBUTING.md](charts/CONTRIBUTING.md). Complete the release content and verification, then include the reviewed What's New text and translations, Chart `version` / `appVersion`, and Chart README update in the final release-preparation commit.
+- Merge that commit into `main`, confirm the merged SHA, and immediately create and push the matching `vX.Y.Z` tag on that commit. For squash merges, use the resulting main commit SHA.
+- Before pushing the tag, check the target version, What's New version, Chart fields, CI results, and developer manual checks. Application build versions and API compatibility counters follow their own rules below.
+- Follow the publishing workflows and verify the image and Chart artifacts. Complete the CLI's [npm approval and installation checks](cli/CONTRIBUTING.md#staged-npm-publication). Cluster administrators deploy the published artifacts through their environment's deployment process.
+- Retry a failed workflow on its original tag and commit. Release source fixes under a new version and tag.
+
+### Release Notes
+
+Use the target commit's reviewed [What's New](frontend/CONTRIBUTING.md#whats-new) as the basis for GitHub Release notes. Adapt the introduction and highlights for cluster administrators, covering relevant deployment, configuration, compatibility, operations, and upgrade changes alongside user-visible improvements. Include the upgrade or migration steps needed for that release.
+
+Before drafting, read the most recent one or two formal GitHub Releases and follow their title, language order, section structure, and changelog-link format. Use the actual release version, adapt in-app wording for this audience, and link the full changelog from the previous release to the target tag. Follow the maintainer's preferences when adjusting the format or language.
+
 ## Application Build Versions
 
-Frontend, backend, and storage build workflows use `hack/set-build-version.sh` to derive one consistent set of build fields.
+Frontend, backend, storage, and CLI build workflows use `hack/set-build-version.sh` to derive one consistent set of build fields.
 
 - A release tag such as `v1.1.1` produces `AppVersion=1.1.1` and `BuildType=release`.
 - Release tags must use exactly `vX.Y.Z`; prerelease tags such as `v1.1.1-rc.1` are not supported. Crater does not currently need prerelease channels, and their additional release, version-comparison, and artifact-cleanup complexity is not justified.
@@ -350,32 +378,49 @@ Frontend, backend, and storage build workflows use `hack/set-build-version.sh` t
 - `CommitSHA` remains the full commit SHA, and `BuildTime` remains the UTC build timestamp.
 - Development build metadata identifies an artifact but does not determine release precedence or API compatibility. CLI/backend compatibility uses the separate API version contract below.
 
+Which commits start which publish workflows, and which artifacts those workflows produce, is defined in [Publish Workflows](#publish-workflows).
+
 ## CLI / Backend API Compatibility Versions
 
 This contract applies only to APIs consumed by the independently distributed CLI. The administrator-deployed frontend is outside its scope.
 
+The compatibility check helps users diagnose command failures. When it passes, users should be able to rule out an API version mismatch in routine troubleshooting and focus on the actual error, such as invalid input, insufficient permissions, a network issue, or the state of the platform. Set the supported version range so this conclusion holds for the CLI's documented operations under normal conditions.
+
 - Backend constants live in `backend/internal/version/api.go`; CLI constants live in `cli/internal/version/version.go`.
 - `APIVersion` is one shared, monotonically increasing API-contract counter. Backend and CLI must carry the same current value after an API contract consumed by the CLI changes.
+- Behavior and semantics count even when paths and request/response shapes stay the same: new error or job types, or changes to user-visible processing that could leave an older CLI missing important information or misinterpreting results, require a shared `APIVersion` increment. Small bug fixes that correct faulty logic or restore intended behavior, and internal changes without meaningful CLI-visible impact, normally do not. Judge the actual user impact rather than treating every backend edit as an API change.
 - Version `1` is the first published contract. Value `0` must not be published as a supported contract. If a handshake explicitly reports `0`, the CLI treats it as a pre-contract legacy version so it can explain which minimum-version check fails; a missing version field or a negative value remains invalid or unknown.
 - Each side independently owns the minimum peer it needs: the backend owns `MinSupportedCLIAPIVersion`; the CLI owns `MinSupportedBackendAPIVersion`. They need not be equal and must not be raised merely because `APIVersion` changes.
-- Raise a minimum only when that side cannot complete the affected operation with an older peer and no fallback remains. Set it to the first peer API version that provides the required contract.
+- Judge each minimum by the actual behavior of the affected commands and options with an older peer. If a known contract difference causes a documented operation to fail or produce an incorrect result and there is no equivalent fallback, raise that side's minimum to the first peer API version that provides the required contract. A fallback preserves compatibility when it completes the same operation with its documented behavior.
 - Every PR changing an API used by the CLI must state the version decision in its description or verification notes, including “unchanged” with a reason.
 
-| Change | `APIVersion` | Minimum peer version |
-|--------|--------------|----------------------|
-| Backend implementation only, frontend-only API, or CLI-local behavior | Unchanged | Unchanged |
-| Add an endpoint, field, or optional semantic consumed by the CLI | Increment on backend and CLI | Usually unchanged |
-| Change/remove a CLI-consumed path, method, required field, field type, meaning, authorization requirement, or response structure | Increment on backend and CLI | Raise only on the side that cannot support the older peer |
-| CLI begins requiring a capability already present in the backend API contract | Unchanged | If there is no fallback, raise the CLI's minimum backend version to the API version that first provided the capability |
-| Add a CLI fallback or keep an existing capability optional | Unchanged unless the backend API contract itself changes | Do not raise the minimum |
+The table illustrates how to apply this principle. Base each decision on the actual behavior of the affected operations.
 
-The CLI sends `User-Agent: crater-cli/<product-version>` and `X-Crater-API-Version: <APIVersion>`. These headers are untrusted diagnostic metadata: the backend must not use them for authorization, compatibility decisions, response-shape switching, or mandatory rejection. Only the explicit `crater compatibility` diagnostic calls public `GET /api/cli/compatibility`; ordinary business commands do not perform a handshake and must not be gated by compatibility results.
+| Example change | `APIVersion` | Minimum peer version |
+|--------|--------------|----------------------|
+| Backend implementation only, small bug fixes restoring intended behavior, frontend-only API, or CLI-local behavior | Unchanged | Unchanged |
+| Add a CLI command that can only run through a new backend endpoint | Increment on backend and CLI | Raise the CLI's minimum backend version to the version that adds the endpoint. Keep the backend's minimum CLI version if older CLI commands still work as documented |
+| Add a field or behavior that the CLI can handle with the same documented result on an older peer | Increment on backend and CLI if the CLI-consumed contract changes | Unchanged for the side that preserves the documented result |
+| Change/remove a CLI-consumed path, method, required field, field type, meaning, authorization requirement, or response structure | Increment on backend and CLI | Raise the minimum on each side where the change prevents the documented operation from completing correctly with the older peer |
+| CLI begins requiring a capability already present in the backend API contract | Unchanged | If there is no fallback, raise the CLI's minimum backend version to the API version that first provided the capability |
+
+The CLI sends `User-Agent: crater-cli/<product-version>` and `X-Crater-API-Version: <APIVersion>`. These headers are untrusted diagnostic metadata: the backend must not use them for authorization, compatibility decisions, response-shape switching, or mandatory rejection. The backend may derive display-only job client metadata from the User-Agent: the CLI prefix identifies CLI jobs, and browser User-Agent strings are treated as a best-effort Web signal. This provenance is spoofable and must not be treated as an audit identity. Only the explicit `crater compatibility` diagnostic calls public `GET /api/cli/compatibility`; ordinary business commands do not perform a handshake and must not be gated by compatibility results.
 
 ## Cross-Module Rules
 
 - **Front/back identity consistency**: Admin views call admin APIs only (URL / function name carries the `admin` prefix); regular users call user APIs. Both sides must correspond.
 - **Sync docs on feature launch**: New features or significant changes must update `website/` docs accordingly.
-- **Sync chart on config-structure change**: When a change touches configuration structure, update `charts/`, bump both `version` and `appVersion` in `charts/crater/Chart.yaml` to the exact same value, and synchronize `charts/crater/README.md`. Version bump level and GitHub tag reminders follow `charts/CONTRIBUTING.md`.
+- **Sync chart on config-structure change**: When a change touches configuration structure, update `charts/` and synchronize `charts/crater/README.md`. Development PRs keep the shared Chart version unchanged and accumulate configuration changes for the maintenance team’s formal release. Keep `version` and `appVersion` identical; increase them together during formal release preparation following `charts/CONTRIBUTING.md`.
+
+### Image Compatibility With Released Charts
+
+Images are updated more frequently than Helm Charts. By default, new images must start and preserve existing functionality with the current published formal Chart, its supported values (including user overrides), and the configuration and deployment manifests it renders. For example, when the current formal Chart is `1.4.5`, use that released Chart as the compatibility baseline.
+
+- Prefer sensible application defaults or opt-in behavior for new configuration. Existing functionality should continue to work when new fields are absent; a default added only to the development Chart does not reach deployments using the released Chart.
+- Verify affected startup paths and existing functionality with the released Chart configuration, including representative supported overrides. Also check the new feature's behavior when new configuration is absent. Record the baseline version, checks performed, and results.
+- Every development PR states whether the new images support the current formal version’s configuration files, the Chart baseline, and the evidence for the conclusion. For changes with no runtime or configuration impact, a brief explanation that compatibility is unaffected is sufficient.
+- Exceptions are allowed when explicit configuration is required or the team chooses a different compatibility boundary. Explain the design goal, alternatives and tradeoffs, and why the team chooses not to retain compatibility. For example, explicit administrator configuration may be preferable to an implicit default. Discuss and agree on that decision with the maintenance team. Supplement the design rationale with affected versions and functionality, required values changes / Chart upgrades / migration steps, and the team’s decision. Include upgrade guidance in the relevant administrator docs and release notes.
+- Development PRs keep the shared Chart `version` / `appVersion` unchanged. Merge values, template, and other configuration updates together with their documentation as development changes; the platform accumulates them without publishing a new Helm package for each change. The maintenance team coordinates the version bump and tag publication during formal release preparation. Development images continue to follow their existing publishing workflow.
 
 ## Maintaining Development Conventions
 

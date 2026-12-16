@@ -47,16 +47,14 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import LoadableButton from '@/components/button/loadable-button'
-import SelectBox from '@/components/custom/select-box'
+import { AdminUserSelect } from '@/components/form/admin-user-select'
 import { BillingPeriodFields } from '@/components/form/billing-period-fields'
-import FormExportButton from '@/components/form/form-export-button'
-import FormImportButton from '@/components/form/form-import-button'
+import { FormExportButton, FormImportButton } from '@/components/form/form-config-actions'
 import FormLabelMust from '@/components/form/form-label-must'
 import { MetadataFormAccount } from '@/components/form/types'
 import { SandwichLayout } from '@/components/sheet/sandwich-sheet'
 
 import { IAccount, apiAccountCreate, apiAccountUpdate } from '@/services/api/account'
-import { apiAdminUserList } from '@/services/api/admin/user'
 import {
   apiAdminGetAccountBillingConfig,
   apiAdminUpdateAccountBillingConfig,
@@ -71,6 +69,10 @@ import { apiResourceList } from '@/services/api/resource'
 import { apiAdminGetBillingStatus } from '@/services/api/system-config'
 import { handleApiErrorByCode } from '@/services/client'
 import { ERROR_RESOURCE_ALREADY_EXISTS, ERROR_RESOURCE_STATUS_ERROR } from '@/services/error_code'
+import {
+  invalidateAccountBilling,
+  invalidateAdminAccountLists,
+} from '@/services/query/pagination-cache'
 
 import { convertFormToQueueQuota, convertFormToQuota, convertQuotaToForm } from '@/utils/quota'
 import { globalSettings } from '@/utils/store'
@@ -160,19 +162,8 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
   const [cachedFormName, setCachedFormName] = useState<string | null>(null)
   const formSchema = useMemo(() => createAccountFormSchema(t), [t])
 
-  const { data: userList } = useQuery({
-    queryKey: ['admin', 'userlist'],
-    queryFn: apiAdminUserList,
-    select: (res) =>
-      res.data.map((user) => ({
-        value: user.id.toString(),
-        label: user.attributes.nickname || user.name,
-        labelNote: user.name,
-      })),
-  })
-
   const resourceDimensionQuery = useQuery({
-    queryKey: ['resources', 'list'],
+    queryKey: ['resources', 'list', false],
     queryFn: () => apiResourceList(false),
     select: (res) => {
       return res.data
@@ -215,7 +206,7 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
   const amountOverrideEnabled = billingStatus?.accountIssueAmountOverrideEnabled ?? false
   const periodOverrideEnabled = billingStatus?.accountIssuePeriodOverrideEnabled ?? false
   const accountBillingConfigQuery = useQuery({
-    queryKey: ['admin', 'accounts', account?.id, 'billing-config'],
+    queryKey: ['account', account?.id, 'billing-config', 'admin'],
     queryFn: () => apiAdminGetAccountBillingConfig(account?.id ?? 0).then((res) => res.data),
     enabled: billingEnabled && Boolean(account?.id),
   })
@@ -400,9 +391,7 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
       }
     },
     onSuccess: async ({ billingConfigError }, { name }) => {
-      await queryClient.invalidateQueries({
-        queryKey: ['admin', 'accounts'],
-      })
+      await invalidateAdminAccountLists(queryClient)
       if (billingConfigError) {
         toast.warning(t('toast.accountCreatedPartialFailure', { name, error: billingConfigError }))
       } else {
@@ -433,9 +422,7 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
     },
     onSuccess: async ({ billingConfigError, queueQuotaError }, { name }) => {
       await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ['admin', 'accounts'],
-        }),
+        invalidateAdminAccountLists(queryClient),
         queryClient.invalidateQueries({
           queryKey: ['admin', 'queue-quotas'],
         }),
@@ -444,9 +431,7 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
         }),
       ])
       if (account?.id) {
-        await queryClient.invalidateQueries({
-          queryKey: ['admin', 'accounts', account?.id, 'billing-config'],
-        })
+        await invalidateAccountBilling(queryClient, account.id)
       }
       if (queueQuotaError || billingConfigError) {
         toast.warning(
@@ -587,9 +572,8 @@ export const AccountForm = ({ onOpenChange, account }: AccountFormProps) => {
                     <FormLabelMust />
                   </FormLabel>
                   <FormControl>
-                    <SelectBox
+                    <AdminUserSelect
                       className="my-0 h-8"
-                      options={userList ?? []}
                       inputPlaceholder={t('accountForm.adminsSearchPlaceholder')}
                       placeholder={t('accountForm.adminsPlaceholder')}
                       value={currentValues.admins}

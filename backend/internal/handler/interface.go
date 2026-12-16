@@ -6,14 +6,15 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/raids-lab/crater/internal/reclaim"
 	"github.com/raids-lab/crater/internal/service"
 	"github.com/raids-lab/crater/pkg/aitaskctl"
 	"github.com/raids-lab/crater/pkg/crclient"
 	"github.com/raids-lab/crater/pkg/cronjob"
+	"github.com/raids-lab/crater/pkg/extender"
 	"github.com/raids-lab/crater/pkg/imageregistry"
 	"github.com/raids-lab/crater/pkg/monitor"
 	"github.com/raids-lab/crater/pkg/packer"
-	"github.com/raids-lab/crater/pkg/prequeuewatcher"
 )
 
 // Manager is the interface that wraps the basic methods for a handler manager.
@@ -26,8 +27,10 @@ type Manager interface {
 
 // RegisterConfig is a struct that holds the configuration for a Manager.
 type RegisterConfig struct {
+	DataReclaim *reclaim.Service
 	// Client is the controller-runtime client.
-	Client client.Client
+	Client    client.Client
+	APIReader client.Reader
 
 	// KubeConfig is the kubernetes client config.
 	KubeConfig *rest.Config
@@ -50,15 +53,18 @@ type RegisterConfig struct {
 	// ServiceManager 用于创建 Service 和 Ingress
 	ServiceManager crclient.ServiceManagerInterface
 
-	CronJobManager  *cronjob.CronJobManager
-	PrequeueWatcher *prequeuewatcher.PrequeueWatcher
+	CronJobManager *cronjob.CronJobManager
 
 	// services
-	ConfigService      *service.ConfigService
-	PrequeueService    *service.PrequeueService
-	BillingService     *service.BillingService
-	GpuAnalysisService *service.GpuAnalysisService
-	UserBanService     *service.UserBanService
+	ConfigService            *service.ConfigService
+	AgentConfigService       *service.AgentConfigService
+	AgentConversationService *service.AgentConversationService
+	QueueQuotaService        *service.QueueQuotaService
+	QueueWarnings            *extender.QueueWarnings
+	BillingService           *service.BillingService
+	StatisticsService        *service.StatisticsService
+	GpuAnalysisService       *service.GpuAnalysisService
+	UserBanService           *service.UserBanService
 }
 
 // Registers is a slice of Manager Init functions.

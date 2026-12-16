@@ -25,6 +25,7 @@ import (
 	"github.com/raids-lab/crater/internal/util"
 	"github.com/raids-lab/crater/pkg/config"
 	"github.com/raids-lab/crater/pkg/crclient"
+	craterUtils "github.com/raids-lab/crater/pkg/utils"
 )
 
 var (
@@ -164,21 +165,6 @@ func GenerateVolumeMounts(
 	return pvc, volumeMounts, nil
 }
 
-func GenerateTaintTolerationsForAccount(token util.JWTMessage) (tolerations []v1.Toleration) {
-	// If current account is not default account (which account id is 1), add toleration
-	if token.AccountID == model.DefaultAccountID {
-		return nil
-	}
-	return []v1.Toleration{
-		{
-			Key:      "crater.raids.io/account",
-			Operator: v1.TolerationOpEqual,
-			Value:    token.AccountName,
-			Effect:   v1.TaintEffectNoSchedule,
-		},
-	}
-}
-
 // ArchitectureType represents the architecture type of an image
 type ArchitectureType int
 
@@ -276,7 +262,8 @@ func GenerateArchitectureNodeAffinity(imageInfo ImageBaseInfo, baseAffinity *v1.
 // NB_USER: username
 // NB_GID: group ID
 // NB_UID: user ID
-func GenerateEnvs(ctx context.Context, token util.JWTMessage, customEnvs []v1.EnvVar) []v1.EnvVar {
+func GenerateEnvs(ctx context.Context, token util.JWTMessage, jobName string, customEnvs []v1.EnvVar) []v1.EnvVar {
+	customEnvs = craterUtils.ResolveTensorboardLogDirEnv(customEnvs, jobName)
 	u := query.User
 	user, err := u.WithContext(ctx).Where(u.ID.Eq(token.UserID)).First()
 	if err != nil {
@@ -444,6 +431,7 @@ func generatePodSpecForParallelJob(
 	if task.WorkingDir != nil {
 		podSpec.Containers[0].WorkingDir = *task.WorkingDir
 	}
+	craterUtils.AddJobProfilingCapabilities(&podSpec)
 	return podSpec
 }
 
@@ -459,19 +447,10 @@ func marshalYAMLWithIndent(v any, indent int) ([]byte, error) {
 
 func getJob(c context.Context, name string, token *util.JWTMessage) (*model.Job, error) {
 	j := query.Job
-	q := j.WithContext(c).
+	return vcjobservice.VisibleJobByName(c, name, *token).
 		Preload(j.Account).
 		Preload(j.User).
-		Where(j.JobName.Eq(name))
-
-	if token.RolePlatform == model.RoleAdmin {
-		return q.First()
-	} else {
-		return q.
-			Where(j.AccountID.Eq(token.AccountID)).
-			Where(j.UserID.Eq(token.UserID)).
-			First()
-	}
+		First()
 }
 
 func getPodNameAndLabelFromJob(vcjob *batch.Job) (podName string, podLabels map[string]string) {
@@ -530,7 +509,8 @@ func getLabelAndAnnotations(
 	token util.JWTMessage,
 	baseURL string,
 	c *CreateJobCommon,
-	scheduleMetadata *jobScheduleMetadata,
+	waitingToleranceSeconds *int64,
+	userAgent string,
 ) (
 	labels map[string]string,
 	jobAnnotations map[string]string,
@@ -548,17 +528,8 @@ func getLabelAndAnnotations(
 		AnnotationKeyAlertEnabled: strconv.FormatBool(c.AlertEnabled),
 		AnnotationKeyUserID:       strconv.FormatUint(uint64(token.UserID), 10),
 	}
-	scheduleType := model.ScheduleTypeNormal
-	var waitingToleranceSeconds *int64
-	if scheduleMetadata != nil {
-		scheduleType = scheduleMetadata.ScheduleType
-		waitingToleranceSeconds = scheduleMetadata.WaitingToleranceSeconds
-	}
-	vcjobservice.ApplyScheduleMetadataAnnotations(
-		jobAnnotations,
-		scheduleType,
-		waitingToleranceSeconds,
-	)
+	vcjobservice.ApplyScheduleMetadataAnnotations(jobAnnotations, waitingToleranceSeconds)
+	vcjobservice.ApplyClientInfoAnnotations(jobAnnotations, util.ParseClientInfo(userAgent))
 	if len(c.Forwards) > 0 {
 		if data, err := json.Marshal(c.Forwards); err == nil {
 			jobAnnotations[AnnotationKeyForwards] = string(data)
@@ -599,6 +570,7 @@ func collectMountedDatasetIDs(mounts []util.VolumeMount) []uint {
 func generateInteractivePodSpec(
 	c context.Context,
 	token util.JWTMessage,
+	jobName string,
 	req *CreateJobCommon,
 	resourceList v1.ResourceList,
 	image ImageBaseInfo,
@@ -634,13 +606,13 @@ func generateInteractivePodSpec(
 	})
 
 	// 2. Env Vars
-	envs := GenerateEnvs(c, token, req.Envs)
+	envs := GenerateEnvs(c, token, jobName, req.Envs)
 
 	// 3. Node Affinity and Tolerations
 	baseAffinity := GenerateNodeAffinity(req.Selectors, resourceList)
 	affinity := GenerateArchitectureNodeAffinity(image, baseAffinity)
 
-	tolerations := GenerateTaintTolerationsForAccount(token)
+	tolerations := util.AccountTolerations(token)
 
 	imagePullSecrets := []v1.LocalObjectReference{}
 	if config.GetConfig().Secrets.ImagePullSecretName != "" {
@@ -686,6 +658,7 @@ func generateInteractivePodSpec(
 		EnableServiceLinks:    ptr.To(false),
 		ShareProcessNamespace: ptr.To(true),
 	}
+	craterUtils.AddJobProfilingCapabilities(&podSpec)
 	return podSpec, nil
 }
 

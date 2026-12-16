@@ -20,16 +20,18 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { AgentActionButton } from '@/components/agent/agent-action-button'
 import JobPhaseLabel from '@/components/badge/job-phase-badge'
 import JobTypeLabel from '@/components/badge/job-type-badge'
 import NodeBadges from '@/components/badge/node-badges'
 import ResourceBadges from '@/components/badge/resource-badges'
-import ScheduleTypeLabel from '@/components/badge/schedule-type-badge'
 import DocsButton from '@/components/button/docs-button'
 import { BillingPointsBadge } from '@/components/custom/billing-points-badge'
 import { TimeDistance } from '@/components/custom/time-distance'
+import { jobClientColumn } from '@/components/job/job-client-column'
 import JobResourceSummary from '@/components/job/job-resource-summary'
 import { JobActionsMenu } from '@/components/job/overview/job-actions-menu'
+import { QueueShortcut } from '@/components/job/queue/navigation'
 import { getHeader, getRemoteJobToolbarConfig } from '@/components/job/statuses'
 import { JobNameCell } from '@/components/label/job-name-label'
 import { DataTableColumnHeader } from '@/components/query-table/column-header'
@@ -41,7 +43,6 @@ import {
   IJobInfo,
   JobPhase,
   JobType,
-  ScheduleType,
   apiJobBatchFacets,
   apiJobBatchList,
   apiJobDelete,
@@ -49,7 +50,7 @@ import {
   getDisplayJobPhase,
 } from '@/services/api/vcjob'
 
-import useRemoteTableState from '@/hooks/use-remote-table-state'
+import useJobTableState from '@/hooks/use-job-table-state'
 
 import { isBillingVisibleForUser } from '@/utils/billing-visibility'
 import { logger } from '@/utils/loglevel'
@@ -68,7 +69,7 @@ const VolcanoOverview = () => {
     queryFn: () => apiGetBillingStatus().then((res) => res.data),
   })
   const billingVisible = isBillingVisibleForUser(billingStatus)
-  const tableState = useRemoteTableState('portal_batch_job_overview', {
+  const tableState = useJobTableState('portal_batch_job_overview', {
     sorting: [{ id: 'createdAt', desc: true }],
   })
 
@@ -82,10 +83,7 @@ const VolcanoOverview = () => {
     queryKey: buildFacetQueryKey('jobs-batch', tableState.params),
     queryFn: async ({ signal }) => (await apiJobBatchFacets(tableState.params, signal)).data,
   })
-  const toolbarConfig = useMemo(
-    () => getRemoteJobToolbarConfig(facetsQuery.data, batchJobTypes),
-    [facetsQuery.data]
-  )
+  const toolbarConfig = getRemoteJobToolbarConfig(facetsQuery.data, batchJobTypes)
 
   const refetchTaskList = async () => {
     try {
@@ -121,17 +119,7 @@ const VolcanoOverview = () => {
         ),
         cell: ({ row }) => <JobTypeLabel jobType={row.getValue<JobType>('jobType')} />,
       },
-      {
-        accessorFn: (row) => String(row.scheduleType ?? ScheduleType.Normal),
-        id: 'scheduleType',
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={getHeader('scheduleType')} />
-        ),
-        cell: ({ row }) => <ScheduleTypeLabel scheduleType={row.original.scheduleType} />,
-        filterFn: (row, id, value) => {
-          return (value as string[]).includes(row.getValue(id))
-        },
-      },
+      jobClientColumn(),
       {
         accessorKey: 'name',
         header: ({ column }) => <DataTableColumnHeader column={column} title={getHeader('name')} />,
@@ -144,7 +132,12 @@ const VolcanoOverview = () => {
           <DataTableColumnHeader column={column} title={getHeader('status')} />
         ),
         cell: ({ row }) => {
-          return <JobPhaseLabel jobPhase={row.getValue<JobPhase>('status')} />
+          return (
+            <JobPhaseLabel
+              jobPhase={row.getValue<JobPhase>('status')}
+              podGroupPhase={row.original.podGroupPhase}
+            />
+          )
         },
         filterFn: (row, id, value) => {
           return (value as string[]).includes(row.getValue(id))
@@ -256,6 +249,16 @@ const VolcanoOverview = () => {
       ]}
     >
       <div className="flex flex-row gap-3">
+        <QueueShortcut />
+        <AgentActionButton
+          context={{
+            action: 'choose-job-type',
+            title: '选择自定义作业',
+            prompt: '说明训练或批处理目标，Agent 将推荐单机或分布式作业并提供页面跳转。',
+            route: '/portal/jobs/custom',
+          }}
+          label="AI 帮我选择"
+        />
         <DocsButton title="查看文档" url="quick-start/batchprocess" />
         <ListedNewJobButton mode="custom" />
       </div>

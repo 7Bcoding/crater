@@ -28,6 +28,8 @@ import { IResponse } from '@/services/types'
 
 import useIsAdmin from '@/hooks/use-admin'
 
+import { cn } from '@/lib/utils'
+
 interface ResourceBadgesProps {
   namespace?: string
   podName?: string
@@ -35,6 +37,8 @@ interface ResourceBadgesProps {
   resources?: Record<string, string>
   requestResources?: Record<string, string> // 添加 requests 资源
   showEdit?: boolean
+  showFullNames?: boolean
+  className?: string
 }
 
 type UpdateResourceVars = {
@@ -137,6 +141,8 @@ export default function ResourceBadges({
   resources = {},
   requestResources = {},
   showEdit = false,
+  showFullNames = false,
+  className,
 }: ResourceBadgesProps) {
   const isAdmin = useIsAdmin()
   const queryClient = useQueryClient()
@@ -194,9 +200,10 @@ export default function ResourceBadges({
   }, [resources, requestResources])
 
   return (
-    <div className="flex flex-col flex-wrap gap-1 lg:flex-row">
+    <div className={cn('flex flex-col flex-wrap gap-1 lg:flex-row', className)}>
       {sortedEntries.map(([rawKey, rawValue]) => {
-        const key = rawKey.includes('/') ? rawKey.split('/').slice(1).join('') : rawKey
+        const key =
+          !showFullNames && rawKey.includes('/') ? rawKey.split('/').slice(1).join('') : rawKey
         // 检查是否可编辑：管理员、CPU/Memory资源、非绑核状态
         let editable = showEdit && isAdmin && (key === 'cpu' || key === 'memory')
         if (editable && key === 'cpu' && isCpuPinned) {
@@ -207,7 +214,7 @@ export default function ResourceBadges({
         }
         return (
           <ResourceBadge
-            key={key}
+            key={rawKey}
             keyName={key}
             value={rawValue}
             editable={editable}

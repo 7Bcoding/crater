@@ -1,11 +1,20 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/klog/v2"
@@ -13,9 +22,13 @@ import (
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
 
+	"github.com/raids-lab/crater/internal/bizerr"
+	"github.com/raids-lab/crater/internal/pagination"
 	"github.com/raids-lab/crater/internal/resputil"
 	"github.com/raids-lab/crater/internal/service"
+	"github.com/raids-lab/crater/internal/service/workload"
 	"github.com/raids-lab/crater/internal/util"
+	"github.com/raids-lab/crater/pkg/config"
 	"github.com/raids-lab/crater/pkg/utils"
 )
 
@@ -25,6 +38,7 @@ func init() {
 }
 
 type UserMgr struct {
+	reader         client.Reader
 	name           string
 	billingService *service.BillingService
 	userBanService *service.UserBanService
@@ -32,6 +46,7 @@ type UserMgr struct {
 
 func NewUserMgr(conf *RegisterConfig) Manager {
 	return &UserMgr{
+		reader:         conf.APIReader,
 		name:           "users",
 		billingService: conf.BillingService,
 		userBanService: conf.UserBanService,
@@ -50,43 +65,63 @@ func (mgr *UserMgr) RegisterProtected(g *gin.RouterGroup) {
 }
 
 func (mgr *UserMgr) RegisterAdmin(g *gin.RouterGroup) {
-	g.GET("", mgr.ListUser)
+	g.GET("", mgr.AdminListUsers)
 	g.GET("/billing/summary", mgr.ListUserBillingSummary)
 	g.GET("/baseinfo", mgr.ListUserBaseInfo)
 	g.DELETE("/:name", mgr.DeleteUser)
 	g.PUT("/:name/role", mgr.UpdateRole)
-	g.PUT("/:name/attributes", mgr.UpdateUserAttributesByAdmin)
+	g.PUT("/:name/attributes", mgr.AdminUpdateUserAttributes)
 	g.POST("/:name/billing/extra-balance", mgr.AdjustUserExtraBalance)
 	g.GET("/:name/billing/accounts", mgr.GetUserBillingAccounts)
 	g.GET("/:name/ban", mgr.GetUserBanStatus)
 	g.PUT("/:name/ban", mgr.UpdateUserBanStatus)
+	g.Group("/approval").PUT("/:id", mgr.ApproveUser)
+}
+
+// AdminUpdateUserAttributesReq is a partial update; omitted fields are preserved.
+type AdminUpdateUserAttributesReq struct {
+	Nickname                 *string `json:"nickname,omitempty"`
+	Email                    *string `json:"email,omitempty"`
+	Identity                 *string `json:"identity,omitempty"`
+	Teacher                  *string `json:"teacher,omitempty"`
+	Group                    *string `json:"group,omitempty"`
+	Phone                    *string `json:"phone,omitempty"`
+	ContainerSysAdminEnabled *bool   `json:"containerSysAdminEnabled,omitempty"`
 }
 
 type UserResp struct {
-	ID              uint                                    `json:"id"`                        // 用户ID
-	Name            string                                  `json:"name"`                      // 用户名称
-	Role            model.Role                              `json:"role"`                      // 用户角色
-	Status          model.Status                            `json:"status"`                    // 用户状态
-	ExtraBalance    float64                                 `json:"extraBalance"`              // 用户额外点数
-	Attributes      datatypes.JSONType[model.UserAttribute] `json:"attributes"`                // 用户额外属性
-	Banned          bool                                    `json:"banned"`                    // 当前是否处于封禁状态
-	PermanentBanned bool                                    `json:"permanentBanned"`           // 是否永久封禁
-	BannedTimestamp *time.Time                              `json:"bannedTimestamp,omitempty"` // 用户封禁截止时间
-	BanRestrictions model.UserBanRestrictions               `json:"banRestrictions"`           // 当前生效的封禁限制，未封禁时为空
+	CreatedAt                time.Time                               `json:"createdAt"`
+	LastLoginAt              *time.Time                              `json:"lastLoginAt"`
+	ContainerSysAdminEnabled bool                                    `json:"containerSysAdminEnabled"`
+	ID                       uint                                    `json:"id"`                        // 用户ID
+	Name                     string                                  `json:"name"`                      // 用户名称
+	Role                     model.Role                              `json:"role"`                      // 用户角色
+	Status                   model.Status                            `json:"status"`                    // 用户状态
+	ExtraBalance             float64                                 `json:"extraBalance"`              // 用户额外点数
+	Attributes               datatypes.JSONType[model.UserAttribute] `json:"attributes"`                // 用户额外属性
+	Banned                   bool                                    `json:"banned"`                    // 当前是否处于封禁状态
+	PermanentBanned          bool                                    `json:"permanentBanned"`           // 是否永久封禁
+	BannedTimestamp          *time.Time                              `json:"bannedTimestamp,omitempty"` // 用户封禁截止时间
+	BanRestrictions          model.UserBanRestrictions               `json:"banRestrictions"`           // 当前生效的封禁限制，未封禁时为空
 }
 
 type UserDetailResp struct {
-	ID           uint         `json:"id"`           // 用户ID
-	Name         string       `json:"name"`         // 用户名称
-	Nickname     string       `json:"nickname"`     // 用户昵称
-	Role         model.Role   `json:"role"`         // 用户角色
-	Status       model.Status `json:"status"`       // 用户状态
-	Banned       bool         `json:"banned"`       // 当前是否处于封禁状态
-	CreatedAt    time.Time    `json:"createdAt"`    // 创建时间
-	Teacher      *string      `json:"teacher"`      // 导师
-	Group        *string      `json:"group"`        // 课题组
-	Avatar       *string      `json:"avatar"`       // 头像
-	ExtraBalance float64      `json:"extraBalance"` // 用户额外点数
+	ID           uint         `json:"id"`                  // 用户ID
+	Name         string       `json:"name"`                // 用户名称
+	Nickname     string       `json:"nickname"`            // 用户昵称
+	Role         model.Role   `json:"role"`                // 用户角色
+	Status       model.Status `json:"status"`              // 用户状态
+	Banned       bool         `json:"banned"`              // 当前是否处于封禁状态
+	CreatedAt    *time.Time   `json:"createdAt,omitempty"` // 创建时间
+	Email        *string      `json:"email,omitempty"`
+	Identity     *string      `json:"identity,omitempty"`
+	Phone        *string      `json:"phone,omitempty"`
+	ExpiredAt    *string      `json:"expiredAt,omitempty"`
+	LastLoginAt  *time.Time   `json:"lastLoginAt,omitempty"`
+	Teacher      *string      `json:"teacher,omitempty"` // 导师
+	Group        *string      `json:"group,omitempty"`   // 课题组
+	Avatar       *string      `json:"avatar"`            // 头像
+	ExtraBalance float64      `json:"extraBalance"`      // 用户额外点数
 }
 
 type UserBillingAccountResp struct {
@@ -158,64 +193,245 @@ type AdjustUserExtraBalanceResp struct {
 func (mgr *UserMgr) DeleteUser(c *gin.Context) {
 	name := c.Param("name")
 	u := query.User
-	_, err := u.WithContext(c).Where(u.Name.Eq(name)).Delete()
-
+	user, err := u.WithContext(c).Where(u.Name.Eq(name)).First()
 	if err != nil {
-		resputil.Error(c, fmt.Sprintf("delete user failed, detail: %v", err), resputil.NotSpecified)
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "Could not load the user"))
+			return
+		}
+		resputil.HandleError(c, bizerr.NotFound.DataBaseNotFound.Wrap(err, "User not found"))
 		return
 	}
-	// TODO: delete resource
+	err = workload.GuardDelete(c.Request.Context(), mgr.reader, 0, user.ID, func() error {
+		_, err := u.WithContext(c).Where(u.ID.Eq(user.ID)).Delete()
+		if err != nil {
+			return bizerr.Internal.DatabaseError.Wrap(err, "Could not delete the user")
+		}
+		return nil
+	})
+	if err != nil {
+		resputil.HandleError(c, err)
+		return
+	}
 	klog.Infof("delete user success, username: %s", name)
 	resputil.Success(c, "")
 }
 
-// ListUser godoc
-//
-//	@Summary		列出用户信息
-//	@Description	列出用户信息（包含私人配额）
-//	@Tags			User
-//	@Accept			json
-//	@Produce		json
-//	@Security		Bearer
-//	@Success		200	{object}	resputil.Response[any]	"成功获取用户信息"
-//	@Failure		400	{object}	resputil.Response[any]	"请求参数错误"
-//	@Failure		500	{object}	resputil.Response[any]	"其他错误"
-//	@Router			/v1/admin/users [get]
-func (mgr *UserMgr) ListUser(c *gin.Context) {
-	u := query.User
-	users, err := u.WithContext(c).
-		Select(u.ID, u.Name, u.Role, u.Status, u.ExtraBalance, u.Attributes, u.BannedTimestamp, u.BanRestrictions).
-		Order(u.ID.Desc()).
-		Find()
+const (
+	adminUserDefaultSort    = "-createdAt"
+	adminUserMaxFilterValue = 3
+)
+
+type adminUserPageQuery struct {
+	Page     int    `form:"page,default=1" binding:"min=1"`
+	PageSize int    `form:"page_size,default=10" binding:"min=1,max=200"`
+	Search   string `form:"search"`
+	Sort     string `form:"sort"`
+
+	roles    []uint8
+	statuses []uint8
+	banned   []bool
+}
+
+var adminUserSortFields = map[string]string{
+	"id":        "id",
+	"name":      "name",
+	"role":      "role",
+	"status":    "status",
+	"createdAt": "created_at",
+	"updatedAt": "updated_at",
+}
+
+func bindAdminUserPageQuery(c *gin.Context) (adminUserPageQuery, error) {
+	var request adminUserPageQuery
+	if err := pagination.PrepareBoundPageQuery(
+		c.ShouldBindQuery(&request), "invalid user list query", &request.Search,
+		request.Page, request.PageSize, &request.Sort, adminUserDefaultSort, adminUserSortFields,
+	); err != nil {
+		return adminUserPageQuery{}, err
+	}
+	var err error
+	request.roles, err = parseAdminUserIntFilters(c, "role")
 	if err != nil {
-		resputil.Error(c, fmt.Sprintf("list users failed, detail: %v", err), resputil.NotSpecified)
+		return adminUserPageQuery{}, err
+	}
+	request.statuses, err = parseAdminUserIntFilters(c, "status")
+	if err != nil {
+		return adminUserPageQuery{}, err
+	}
+	request.banned, err = parseAdminUserBannedFilters(c)
+	if err != nil {
+		return adminUserPageQuery{}, err
+	}
+	unfiltered := request.Search == "" && len(request.roles) == 0 && len(request.statuses) == 0 && len(request.banned) == 0
+	if !pagination.Requested(c.Request.URL.Query()) && c.Query("sort") == "" && unfiltered {
+		request.Sort = "-id" // The original complete user list used descending ID.
+	}
+	return request, nil
+}
+
+func parseAdminUserIntFilters(c *gin.Context, key string) ([]uint8, error) {
+	values := c.QueryArray(key)
+	result := make([]uint8, 0, len(values))
+	for _, value := range values {
+		parsed, err := strconv.ParseUint(value, 10, 8)
+		if err != nil || parsed < 1 || parsed > adminUserMaxFilterValue {
+			return nil, bizerr.BadRequest.ParameterError.New(fmt.Sprintf("invalid %s filter %q", key, value))
+		}
+		result = append(result, uint8(parsed))
+	}
+	return result, nil
+}
+
+func parseAdminUserBannedFilters(c *gin.Context) ([]bool, error) {
+	values := c.QueryArray("banned")
+	result := make([]bool, 0, 2)
+	for _, value := range values {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, bizerr.BadRequest.ParameterError.New(fmt.Sprintf("invalid banned filter %q", value))
+		}
+		if !slices.Contains(result, parsed) {
+			result = append(result, parsed)
+		}
+	}
+	return result, nil
+}
+
+// AdminListUsers returns administrator-visible users using the shared page protocol.
+//
+//	@Summary	管理员获取用户分页
+//	@Description	按统一分页协议获取用户列表，搜索、筛选、排序和分页在数据库中执行
+//	@Description	Supplying page or page_size returns a page; omitting both preserves the complete legacy array on the same route.
+//	@Tags		User
+//	@Produce	json
+//	@Security	Bearer
+//	@Param		page	query	int	false	"Page number"
+//	@Param		page_size	query	int	false	"Page size, 1-200"
+//	@Param		search	query	string	false	"Search username or nickname"
+//	@Param		role	query	int	false	"Filter by role; repeatable"
+//	@Param		status	query	int	false	"Filter by status; repeatable"
+//	@Param		banned	query	bool	false	"Filter by current ban status; repeatable"
+//	@Param		sort	query	string	false	"Sort fields"
+//	@Success	200	{object}	resputil.Response[resputil.Page[UserResp]]
+//	@Router		/v1/admin/users [get]
+func (mgr *UserMgr) AdminListUsers(c *gin.Context) {
+	request, err := bindAdminUserPageQuery(c)
+	if err != nil {
+		resputil.HandleError(c, err)
 		return
 	}
-	resp := make([]UserResp, 0, len(users))
-	for i := range users {
-		extraBalance := 0.0
-		if mgr.isBillingFeatureEnabled(c) {
-			extraBalance = service.ToDisplayPoints(users[i].ExtraBalance)
-		}
-		banned := service.IsUserBanned(users[i].BannedTimestamp)
-		resp = append(resp, UserResp{
-			ID:              users[i].ID,
-			Name:            users[i].Name,
-			Role:            users[i].Role,
-			Status:          users[i].Status,
-			ExtraBalance:    extraBalance,
-			Attributes:      users[i].Attributes,
-			Banned:          banned,
-			PermanentBanned: service.IsUserPermanentlyBanned(users[i].BannedTimestamp),
-			BannedTimestamp: users[i].BannedTimestamp,
-			BanRestrictions: service.EffectiveUserBanRestrictions(
-				banned,
-				users[i].BanRestrictions.Data(),
-			),
-		})
+
+	u := query.User
+	db := u.WithContext(c.Request.Context()).Select(
+		u.ID, u.Name, u.Nickname, u.Role, u.Status, u.ExtraBalance, u.Attributes, u.CreatedAt, u.LastLoginAt,
+		u.ContainerSysAdminEnabled, u.BannedTimestamp, u.BanRestrictions,
+	)
+	if request.Search != "" {
+		db = db.Where(adminUserSearch(&u.Name, &u.Nickname, request.Search, db.UnderlyingDB().Name() == "sqlite"))
 	}
-	klog.Infof("list users success, count: %d", len(resp))
-	resputil.Success(c, resp)
+	if len(request.roles) > 0 {
+		db = db.Where(u.Role.In(request.roles...))
+	}
+	if len(request.statuses) > 0 {
+		db = db.Where(u.Status.In(request.statuses...))
+	}
+	if len(request.banned) == 1 {
+		now := utils.GetLocalTime()
+		if request.banned[0] {
+			db = db.Where(u.BannedTimestamp.Gt(now))
+		} else {
+			db = db.Where(field.Or(u.BannedTimestamp.IsNull(), u.BannedTimestamp.Lte(now)))
+		}
+	}
+	offset, limit := pagination.Bounds(c.Request.URL.Query(), request.Page, request.PageSize)
+	db = db.Order(pagination.SortFields(request.Sort, adminUserSortFields, "id DESC")...)
+	users, total, err := pagination.FindPage(db, offset, limit)
+	if err != nil {
+		resputil.HandleError(c, bizerr.Internal.DatabaseError.Wrap(err, "list users failed"))
+		return
+	}
+
+	billingEnabled := len(users) > 0 && mgr.isBillingFeatureEnabled(c)
+	items := make([]UserResp, 0, len(users))
+	for _, user := range users {
+		items = append(items, buildUserResponse(user, billingEnabled))
+	}
+	if limit < 0 {
+		resputil.Success(c, items)
+		return
+	}
+	resputil.Success(c, resputil.NewPage(items, total, request.Page, request.PageSize))
+}
+
+// adminUserSearch uses explicit Unicode case folding for displayed nicknames.
+func adminUserSearch(name, nickname *field.String, search string, sqlite bool) field.Expr {
+	// Bind the LIKE escape character so PostgreSQL treats it the same in either string literal mode.
+	nameMatches := field.NewUnsafeFieldRaw(`LOWER(?) LIKE ? ESCAPE ?`, name.RawExpr(), util.ContainsPattern(search), `\`)
+	nicknameSQL := `? COLLATE "C" ~ ?`
+	if sqlite {
+		nicknameSQL = `? GLOB ?`
+	}
+	nicknameMatches := field.NewUnsafeFieldRaw(nicknameSQL, nickname.RawExpr(), nicknameSearchPattern(search, sqlite))
+	return field.Or(nameMatches, nicknameMatches)
+}
+
+// nicknameSearchPattern expands each rune to its Unicode simple case-fold class.
+// PostgreSQL regex and SQLite glob use these classes without locale-dependent case conversion.
+func nicknameSearchPattern(search string, glob bool) string {
+	var pattern strings.Builder
+	if glob {
+		pattern.WriteByte('*')
+	}
+	for _, r := range search {
+		folded := unicode.SimpleFold(r)
+		switch {
+		case folded != r:
+			pattern.WriteByte('[')
+			pattern.WriteRune(r)
+			for ; folded != r; folded = unicode.SimpleFold(folded) {
+				pattern.WriteRune(folded)
+			}
+			pattern.WriteByte(']')
+		case !glob:
+			pattern.WriteString(regexp.QuoteMeta(string(r)))
+		case strings.ContainsRune("*?[", r):
+			pattern.WriteByte('[')
+			pattern.WriteRune(r)
+			pattern.WriteByte(']')
+		default:
+			pattern.WriteRune(r)
+		}
+	}
+	if glob {
+		pattern.WriteByte('*')
+	}
+	return pattern.String()
+}
+
+func buildUserResponse(user *model.User, billingEnabled bool) UserResp {
+	attributes := user.Attributes.Data()
+	attributes.Nickname = user.Nickname
+	banned := service.IsUserBanned(user.BannedTimestamp)
+	extraBalance := 0.0
+	if billingEnabled {
+		extraBalance = service.ToDisplayPoints(user.ExtraBalance)
+	}
+	return UserResp{
+		ContainerSysAdminEnabled: user.ContainerSysAdminEnabled,
+		ID:                       user.ID,
+		Name:                     user.Name,
+		Role:                     user.Role,
+		Status:                   user.Status,
+		ExtraBalance:             extraBalance,
+		Attributes:               datatypes.NewJSONType(attributes),
+		CreatedAt:                user.CreatedAt,
+		LastLoginAt:              user.LastLoginAt,
+		Banned:                   banned,
+		PermanentBanned:          service.IsUserPermanentlyBanned(user.BannedTimestamp),
+		BannedTimestamp:          user.BannedTimestamp,
+		BanRestrictions:          service.EffectiveUserBanRestrictions(banned, user.BanRestrictions.Data()),
+	}
 }
 
 func (mgr *UserMgr) ListUserBillingSummary(c *gin.Context) {
@@ -354,11 +570,11 @@ func (mgr *UserMgr) GetUser(c *gin.Context) {
 	userResp := UserDetailResp{
 		ID:           user.ID,
 		Name:         user.Name,
-		Nickname:     user.Nickname,
+		Nickname:     visibleUserNickname(c, user.ID, user.Name, user.Nickname),
 		Role:         user.Role,
 		Status:       user.Status,
 		Banned:       service.IsUserBanned(user.BannedTimestamp),
-		CreatedAt:    user.CreatedAt,
+		CreatedAt:    nil,
 		ExtraBalance: service.ToDisplayPoints(user.ExtraBalance),
 	}
 	if !mgr.isBillingFeatureEnabled(c) || !canViewUserExtraBalance(token, user) {
@@ -367,8 +583,32 @@ func (mgr *UserMgr) GetUser(c *gin.Context) {
 
 	// 从 Attributes 中获取需要的字段
 	data := user.Attributes.Data()
-	userResp.Teacher = data.Teacher
-	userResp.Group = data.Group
+	cfg := config.GetConfig()
+	privileged := token.RolePlatform == model.RoleAdmin || token.UserID == user.ID
+	if cfg.UserFieldVisible("teacher", privileged) {
+		userResp.Teacher = data.Teacher
+	}
+	if cfg.UserFieldVisible("group", privileged) {
+		userResp.Group = data.Group
+	}
+	if cfg.UserFieldVisible("identity", privileged) {
+		userResp.Identity = data.Identity
+	}
+	if cfg.UserFieldVisible("email", privileged) {
+		userResp.Email = data.Email
+	}
+	if cfg.UserFieldVisible("phone", privileged) {
+		userResp.Phone = data.Phone
+	}
+	if cfg.UserFieldVisible("expiredAt", privileged) {
+		userResp.ExpiredAt = data.ExpiredAt
+	}
+	if cfg.UserFieldVisible("createdAt", privileged) {
+		userResp.CreatedAt = &user.CreatedAt
+	}
+	if cfg.UserFieldVisible("lastLoginAt", privileged) {
+		userResp.LastLoginAt = user.LastLoginAt
+	}
 	userResp.Avatar = data.Avatar
 
 	klog.Infof("get user success, username: %s", name)
@@ -459,50 +699,73 @@ func (mgr *UserMgr) CheckIfEmailVerified(c *gin.Context) {
 	})
 }
 
-// UpdateUserAttributesByAdmin godoc
+// AdminUpdateUserAttributes godoc
 //
-//	@Summary		管理员更新用户属性
-//	@Description	管理员更新指定用户的属性
-//	@Tags			User
-//	@Accept			json
-//	@Produce		json
-//	@Security		Bearer
-//	@Param			name		path		string					true	"username"
-//	@Param			attributes	body		model.UserAttribute		true	"用户属性"
-//	@Success		200			{object}	resputil.Response[any]	"用户属性更新成功"
-//	@Failure		400			{object}	resputil.Response[any]	"请求参数错误"
-//	@Failure		500			{object}	resputil.Response[any]	"其他错误"
-//	@Router			/v1/admin/users/{name}/attributes [put]
-func (mgr *UserMgr) UpdateUserAttributesByAdmin(c *gin.Context) {
+// @Summary Admin update user attributes
+// @Description Update user attributes and optionally grant or revoke SYS_ADMIN for subsequently created job containers.
+// @Tags User
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param name path string true "username"
+// @Param attributes body AdminUpdateUserAttributesReq true "User attributes and optional container permission"
+// @Success 200 {object} resputil.Response[string] "User attributes updated"
+// @Failure 400 {object} resputil.Response[any] "Invalid request"
+// @Failure 403 {object} resputil.Response[any] "Administrator permission required"
+// @Failure 404 {object} resputil.Response[any] "User not found"
+// @Failure 500 {object} resputil.Response[any] "Database unavailable"
+// @Router /v1/admin/users/{name}/attributes [put]
+func (mgr *UserMgr) AdminUpdateUserAttributes(c *gin.Context) {
+	token := util.GetToken(c)
+	if token.RolePlatform != model.RoleAdmin {
+		resputil.HandleError(c, bizerr.Forbidden.PermissionDenied.New("Administrator permission is required"))
+		return
+	}
 	var nameReq UserNameReq
+	var req map[string]any
 	if err := c.ShouldBindUri(&nameReq); err != nil {
-		resputil.BadRequestError(c, fmt.Sprintf("Invalid request body: %v", err))
+		resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("A username is required"))
 		return
 	}
-	name := nameReq.Name
-
-	var attributes model.UserAttribute
-	if err := c.ShouldBindJSON(&attributes); err != nil {
-		resputil.BadRequestError(c, "Invalid request body")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("Invalid user attributes"))
 		return
 	}
-
-	u := query.User
-	user, err := u.WithContext(c).Where(u.Name.Eq(name)).First()
-	if err != nil {
-		resputil.Error(c, "User not found", resputil.NotSpecified)
+	columns := map[string]any{}
+	if value, ok := req["containerSysAdminEnabled"]; ok {
+		enabled, valid := value.(bool)
+		if !valid {
+			resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("Invalid container permission"))
+			return
+		}
+		columns["container_sys_admin_enabled"] = enabled
+		delete(req, "containerSysAdminEnabled")
+	}
+	fields := config.GetConfig().UserFieldPresentation()
+	for key, value := range req {
+		presentation, ok := fields[key]
+		if !ok || !presentation.Editable {
+			resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("Field is not enabled or editable: "+key))
+			return
+		}
+		if value != nil {
+			if _, ok := value.(string); !ok {
+				resputil.HandleError(c, bizerr.BadRequest.InvalidRequest.New("Expected string: "+key))
+				return
+			}
+		}
+		if key == "nickname" && value == nil {
+			req[key] = ""
+		}
+		if key == "email" {
+			columns["last_email_verified_at"] = nil
+		}
+	}
+	if err := service.PatchUserProfile(c.Request.Context(), nameReq.Name, req, columns); err != nil {
+		resputil.HandleError(c, err)
 		return
 	}
-
-	user.Attributes = datatypes.NewJSONType(attributes)
-	user.Nickname = attributes.Nickname
-	if err := u.WithContext(c).Save(user); err != nil {
-		resputil.Error(c, fmt.Sprintf("Failed to update user attributes: %v", err), resputil.NotSpecified)
-		return
-	}
-
-	klog.Infof("update user attributes success by admin, username: %s", name)
-	resputil.Success(c, "用户属性更新成功")
+	resputil.Success(c, "User attributes updated successfully")
 }
 
 // AdjustUserExtraBalance godoc

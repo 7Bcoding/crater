@@ -5,24 +5,103 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/yaml"
 )
 
 const (
-	UIDSourceDefault  = "default"
-	UIDSourceNone     = "none"
-	UIDSourceLDAP     = "ldap"
-	UIDSourceRID      = "rid"
-	UIDSourceExternal = "external"
+	UIDSourceDefault                           = "default"
+	UIDSourceNone                              = "none"
+	UIDSourceLDAP                              = "ldap"
+	UIDSourceRID                               = "rid"
+	UIDSourceExternal                          = "external"
+	DefaultTensorboardIdleTimeoutSeconds int64 = 16 * 60 * 60
 )
 
+// ImagePullSecret identifies a Kubernetes pull secret in the workload namespace.
+type ImagePullSecret struct {
+	Name string `json:"name"`
+}
+
+// TensorboardConfig configures the image used by dynamically created TensorBoard workloads.
+type TensorboardConfig struct {
+	Image              string              `json:"image"`
+	ImagePullPolicy    string              `json:"imagePullPolicy"`
+	ImagePullSecrets   []ImagePullSecret   `json:"imagePullSecrets,omitempty"`
+	IngressAuthEnabled *bool               `json:"ingressAuthEnabled,omitempty"`
+	IdleTimeoutSeconds *int64              `json:"idleTimeoutSeconds,omitempty"`
+	NodeSelector       map[string]string   `json:"nodeSelector,omitempty"`
+	Tolerations        []corev1.Toleration `json:"tolerations,omitempty"`
+	Affinity           *corev1.Affinity    `json:"affinity,omitempty"`
+}
+
+// IsIngressAuthEnabled keeps Ingress authentication enabled unless an
+// administrator explicitly disables it for a local development environment.
+func (c *TensorboardConfig) IsIngressAuthEnabled() bool {
+	return c.IngressAuthEnabled == nil || *c.IngressAuthEnabled
+}
+
+// GetIdleTimeoutSeconds preserves the default for existing backend configurations.
+func (c *TensorboardConfig) GetIdleTimeoutSeconds() int64 {
+	if c.IdleTimeoutSeconds == nil {
+		return DefaultTensorboardIdleTimeoutSeconds
+	}
+	return *c.IdleTimeoutSeconds
+}
+
+func (c *TensorboardConfig) validationErrors() []string {
+	var errors []string
+	if c.IdleTimeoutSeconds != nil && *c.IdleTimeoutSeconds <= 0 {
+		errors = append(errors, "tensorboard.idleTimeoutSeconds must be greater than 0")
+	}
+	if c.Image == "" && c.ImagePullPolicy == "" && len(c.ImagePullSecrets) == 0 {
+		return errors
+	}
+
+	if strings.TrimSpace(c.Image) == "" {
+		errors = append(errors, "tensorboard.image is required")
+	}
+	switch c.ImagePullPolicy {
+	case "Always", "IfNotPresent", "Never":
+		// Valid Kubernetes image pull policies.
+	default:
+		errors = append(errors, "tensorboard.imagePullPolicy must be one of Always, IfNotPresent, or Never")
+	}
+	for i, secret := range c.ImagePullSecrets {
+		if strings.TrimSpace(secret.Name) == "" {
+			errors = append(errors, fmt.Sprintf("tensorboard.imagePullSecrets[%d].name is required", i))
+		}
+	}
+	return errors
+}
+
+func (c *TensorboardConfig) logSummary() {
+	if c.Image == "" {
+		return
+	}
+	klog.Infof("TensorBoard Image: %s (pull policy: %s, pull secrets: %d)",
+		c.Image, c.ImagePullPolicy, len(c.ImagePullSecrets))
+}
+
+type CustomDeploymentConfig struct {
+	AllowWhenBillingActive bool `json:"allowWhenBillingActive"`
+}
+
 type Config struct {
+	CustomDeployment CustomDeploymentConfig `json:"customDeployment,omitempty" yaml:"customDeployment,omitempty"`
+	// UserFields controls user management presentation independently of authentication.
+	UserFields map[string]UserFieldConfig `json:"userFields"`
+
 	// EnableLeaderElection enables leader election for controller manager to ensure high availability.
 	// Optional: Defaults to false if not specified.
 	EnableLeaderElection bool `json:"enableLeaderElection"`
+
+	// DisableBackgroundWorkers serves the API alongside an existing deployment without another controller or cron scheduler.
+	DisableBackgroundWorkers bool `json:"disableBackgroundWorkers,omitempty"`
 
 	// Host defines the domain name or IP address that the server will bind to.
 	// Required: Must be specified for the server to start.
@@ -31,6 +110,10 @@ type Config struct {
 	// Port defines the network port that the server endpoint will listen on.
 	// Required: Must be specified for the server to start.
 	Port string `json:"port"`
+
+	// SchedulerExtenderPort defines the port serving volcano's extender plugin callbacks.
+	// Optional: an empty value leaves the endpoint unregistered, so volcano is never answered.
+	SchedulerExtenderPort string `json:"schedulerExtenderPort"`
 
 	// Namespaces contains Kubernetes namespace configurations for different resources.
 	// Required: Both Job and Image namespaces must be specified.
@@ -83,6 +166,53 @@ type Config struct {
 	// Storage contains persistent volume claim and path prefix configurations.
 	// Required: All PVC names and prefix paths must be specified.
 	Storage struct {
+		LargeFileUpload struct {
+			// Limits cover active upload sessions across storage replicas.
+			MaxActivePerUser int `json:"maxActivePerUser,omitempty"`
+			MaxActiveTotal   int `json:"maxActiveTotal,omitempty"`
+			// MaxMiBPerSecond caps each stream. Zero uses the default.
+			MaxMiBPerSecond int `json:"maxMiBPerSecond,omitempty"`
+			// Shared staging budgets apply even on storage without directory quotas.
+			MaxStagingGiBPerUser       int `json:"maxStagingGiBPerUser,omitempty"`
+			MaxStagingGiBTotal         int `json:"maxStagingGiBTotal,omitempty"`
+			VerificationTimeoutMinutes int `json:"verificationTimeoutMinutes,omitempty"`
+		} `json:"largeFileUpload,omitempty"`
+
+		Reclaim struct {
+			Enabled          bool   `json:"enabled,omitempty"`
+			StorageKey       string `json:"storageKey,omitempty"`
+			StorageServerURL string `json:"storageServerURL,omitempty"`
+		} `json:"reclaim,omitempty"`
+		// BlockedPublicPaths adds exact logical roots excluded from user resource selection.
+		BlockedPublicPaths []string `json:"blockedPublicPaths,omitempty"`
+		// Quota configures how CephFS directory quotas are read and written.
+		Quota struct {
+			// Enabled explicitly enables CephFS usage and quota management.
+			// Nil and false both keep the feature disabled.
+			Enabled *bool `json:"enabled,omitempty"`
+
+			// Provider selects auto, storageServer, toolbox, or disabled.
+			// Auto prefers storage-server and falls back to a Rook Ceph toolbox.
+			Provider string `json:"provider,omitempty"`
+
+			// StorageServerURL is the internal storage-server endpoint.
+			// If empty, the service URL is derived from Namespaces.Job.
+			StorageServerURL string `json:"storageServerURL,omitempty"`
+
+			// RookNamespace contains the optional Rook Ceph toolbox and CephClient resources.
+			RookNamespace string `json:"rookNamespace,omitempty"`
+
+			// CephFSCSIDriver identifies the CephFS CSI driver used by the shared storage PV.
+			// If empty, it is derived from RookNamespace.
+			CephFSCSIDriver string `json:"cephFSCSIDriver,omitempty"`
+
+			// ToolboxLabelSelector selects the optional Rook toolbox Pod.
+			ToolboxLabelSelector string `json:"toolboxLabelSelector,omitempty"`
+
+			// CephFSName is used only when the shared PV does not expose fsName.
+			CephFSName string `json:"cephFSName,omitempty"`
+		} `json:"quota,omitempty"`
+
 		PVC struct {
 			// ReadWriteMany is the name of the ReadWriteMany Persistent Volume Claim for shared storage.
 			// Required: PVC must exist in the cluster with ReadWriteMany access mode.
@@ -141,6 +271,10 @@ type Config struct {
 		ModelScopeEndpoint string `json:"modelScopeEndpoint"`
 	} `json:"modelDownload"`
 
+	// Tensorboard configures dynamically created TensorBoard workloads.
+	// The backend requires Image and ImagePullPolicy when creating a panel.
+	Tensorboard TensorboardConfig `json:"tensorboard"`
+
 	// ModelMetadata configures background metadata refresh endpoints and cache limits.
 	// Endpoints are tried in order and must be selected by each deployment administrator.
 	ModelMetadata struct {
@@ -178,14 +312,14 @@ type Config struct {
 		// BuildTools contains configuration for container image building tools and proxies.
 		// Required if Registry.Enable is true.
 		BuildTools struct {
-			// ProxyConfig contains HTTP proxy settings for build environments.
-			// Optional: If not specified, no proxy will be configured for builds.
+			// ProxyConfig contains HTTP proxy settings for build environments and Hugging Face download Jobs.
+			// Optional: If not specified, builds and downloads will not use an explicit proxy.
 			ProxyConfig struct {
-				// HTTPSProxy is the HTTPS proxy URL for build environments.
+				// HTTPSProxy is the HTTPS proxy URL for build environments and Hugging Face downloads.
 				// Optional: If not specified, HTTPS traffic will not be proxied.
 				HTTPSProxy string `json:"httpsProxy"`
 
-				// HTTPProxy is the HTTP proxy URL for build environments.
+				// HTTPProxy is the HTTP proxy URL for build environments and Hugging Face downloads.
 				// Optional: If not specified, HTTP traffic will not be proxied.
 				HTTPProxy string `json:"httpProxy"`
 
@@ -289,6 +423,8 @@ type Config struct {
 				DisplayName string `json:"displayName"`
 				// Email maps to user's email.
 				Email string `json:"email"`
+				// Identity maps to an optional profile identity or position, not an authorization role.
+				Identity string `json:"identity"`
 				// Teacher maps to user's teacher/advisor.
 				Teacher string `json:"teacher"`
 				// Group maps to user's group.
@@ -376,7 +512,7 @@ type Config struct {
 //
 //nolint:gocyclo // This is long but simple.
 func (c *Config) ValidateConfig() error {
-	var errors []string
+	errors := c.validateUserFields()
 
 	// Validate basic required fields
 	if c.Host == "" {
@@ -395,11 +531,14 @@ func (c *Config) ValidateConfig() error {
 	}
 
 	// Validate auth configuration
-	if c.Auth.Token.AccessTokenSecret == "" {
-		errors = append(errors, "auth.token.accessTokenSecret is required")
-	}
-	if c.Auth.Token.RefreshTokenSecret == "" {
-		errors = append(errors, "auth.token.refreshTokenSecret is required")
+	for name, secret := range map[string]string{
+		"accessTokenSecret":  c.Auth.Token.AccessTokenSecret,
+		"refreshTokenSecret": c.Auth.Token.RefreshTokenSecret,
+	} {
+		switch strings.TrimSpace(secret) {
+		case "", "example-access-token", "example-refresh-token", "<MUSTEDIT>":
+			errors = append(errors, "auth.token."+name+" must be set to a private, randomly generated secret (public example values are forbidden)")
+		}
 	}
 
 	// Validate postgres configuration
@@ -419,6 +558,10 @@ func (c *Config) ValidateConfig() error {
 		errors = append(errors, "postgres.password is required")
 	}
 
+	// Validate TensorBoard configuration when present. Storage-only binaries use
+	// the same Config type and do not need this workload-specific section.
+	errors = append(errors, c.Tensorboard.validationErrors()...)
+
 	// Validate storage configuration
 	if c.Storage.PVC.ReadWriteMany == "" {
 		errors = append(errors, "storage.pvc.rwxpvcName is required")
@@ -431,6 +574,9 @@ func (c *Config) ValidateConfig() error {
 	}
 	if c.Storage.Prefix.Public == "" {
 		errors = append(errors, "storage.prefix.public is required")
+	}
+	if !isStorageQuotaProviderValid(c.Storage.Quota.Provider) {
+		errors = append(errors, fmt.Sprintf("invalid storage.quota.provider: %s", c.Storage.Quota.Provider))
 	}
 
 	// Validate secrets configuration
@@ -538,10 +684,8 @@ func (c *Config) ValidateConfig() error {
 		}
 	}
 
-	if c.SchedulerPlugins.SEACS.Enable {
-		if c.SchedulerPlugins.SEACS.PredictionServiceAddress == "" {
-			errors = append(errors, "schedulerPlugins.spjob.predictionServiceAddress is required when SEACS is enabled")
-		}
+	if c.SchedulerPlugins.SEACS.Enable && c.SchedulerPlugins.SEACS.PredictionServiceAddress == "" {
+		errors = append(errors, "schedulerPlugins.spjob.predictionServiceAddress is required when SEACS is enabled")
 	}
 
 	// Return validation errors if any
@@ -550,6 +694,58 @@ func (c *Config) ValidateConfig() error {
 	}
 
 	return nil
+}
+
+func isStorageQuotaProviderValid(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", "auto", "storageserver", "storage-server", "toolbox", "disabled":
+		return true
+	default:
+		return false
+	}
+}
+
+const (
+	defaultStorageQuotaRookNamespace        = "rook-ceph"
+	defaultStorageQuotaToolboxLabelSelector = "app=rook-ceph-tools"
+	defaultStorageQuotaCephFSName           = "cephfs"
+)
+
+// UploadVerificationTimeout bounds one checksum and publication attempt.
+func (c *Config) UploadVerificationTimeout() time.Duration {
+	minutes := c.Storage.LargeFileUpload.VerificationTimeoutMinutes
+	if minutes <= 0 {
+		minutes = 120
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+func (c *Config) StorageQuotaRookNamespace() string {
+	if value := strings.TrimSpace(c.Storage.Quota.RookNamespace); value != "" {
+		return value
+	}
+	return defaultStorageQuotaRookNamespace
+}
+
+func (c *Config) StorageQuotaCephFSCSIDriver() string {
+	if value := strings.TrimSpace(c.Storage.Quota.CephFSCSIDriver); value != "" {
+		return value
+	}
+	return c.StorageQuotaRookNamespace() + ".cephfs.csi.ceph.com"
+}
+
+func (c *Config) StorageQuotaToolboxLabelSelector() string {
+	if value := strings.TrimSpace(c.Storage.Quota.ToolboxLabelSelector); value != "" {
+		return value
+	}
+	return defaultStorageQuotaToolboxLabelSelector
+}
+
+func (c *Config) StorageQuotaCephFSName() string {
+	if value := strings.TrimSpace(c.Storage.Quota.CephFSName); value != "" {
+		return value
+	}
+	return defaultStorageQuotaCephFSName
 }
 
 const ldapAliasMaxRunes = 6
@@ -586,7 +782,10 @@ func (c *Config) logConfigWarnings() {
 }
 
 // PrintConfig prints the configuration in a formatted and readable way, masking sensitive information
+//
+//nolint:gocyclo // The summary intentionally prints optional configuration sections independently.
 func (c *Config) PrintConfig() {
+	klog.Infof("Gin mode: %s", gin.Mode())
 	klog.Info("=== Configuration Summary ===")
 
 	// Basic configuration
@@ -615,6 +814,19 @@ func (c *Config) PrintConfig() {
 	}
 	klog.Infof("Storage Prefixes: User=%s, Account=%s, Public=%s",
 		c.Storage.Prefix.User, c.Storage.Prefix.Account, c.Storage.Prefix.Public)
+	quotaEnabled := c.Storage.Quota.Enabled != nil && *c.Storage.Quota.Enabled
+	quotaProvider := strings.TrimSpace(c.Storage.Quota.Provider)
+	if quotaProvider == "" {
+		quotaProvider = "auto"
+	}
+	klog.Infof("Storage Quota: Enabled=%t, Provider=%s", quotaEnabled, quotaProvider)
+	if quotaEnabled {
+		klog.Infof("Storage Quota Rook: Namespace=%s, CSI Driver=%s, Toolbox Selector=%s",
+			c.StorageQuotaRookNamespace(),
+			c.StorageQuotaCephFSCSIDriver(),
+			c.StorageQuotaToolboxLabelSelector(),
+		)
+	}
 
 	// Model Download
 	if c.ModelDownload.Image != "" {
@@ -622,6 +834,7 @@ func (c *Config) PrintConfig() {
 	} else {
 		klog.Info("Model Download Image: <default: ghcr.io/raids-lab/crater-model-downloader:v1.0.0>")
 	}
+	c.Tensorboard.logSummary()
 	klog.Infof("Model Metadata Endpoints: HuggingFace=%d, ModelScope=%d",
 		len(c.HuggingFaceMetadataEndpoints()), len(c.ModelScopeMetadataEndpoints()))
 

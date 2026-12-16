@@ -20,12 +20,12 @@ import { ChevronLeftIcon, ChevronRightIcon, RefreshCcw } from 'lucide-react'
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import {
   Pagination,
   PaginationContent,
   PaginationEllipsis,
   PaginationItem,
-  PaginationLink,
 } from '@/components/ui/pagination'
 import {
   Select,
@@ -46,6 +46,8 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui-custom/alert-dialog'
+
+import { cn } from '@/lib/utils'
 
 import TooltipButton from '../button/tooltip-button'
 
@@ -122,72 +124,80 @@ export function PaginationNav({
   currentPage,
   totalPages,
   onPageChange,
+  compact = false,
+  disabled = false,
 }: {
   currentPage: number
   totalPages: number
   onPageChange: (page: number) => void
+  compact?: boolean
+  disabled?: boolean
 }) {
   const { t } = useTranslation()
-  const paginationRange = usePagination({
-    currentPage,
-    totalPages,
-    siblingCount: 1,
-  })
+  const paginationRange = usePagination({ currentPage, totalPages })
 
   return (
-    <div className="flex max-w-full items-center overflow-x-auto sm:space-x-2">
+    <div className="flex max-w-full items-center overflow-x-auto">
       <Pagination>
         <PaginationContent>
           <PaginationItem>
-            <PaginationLink
-              aria-label={t('dataTablePagination.previousPage')}
+            <Button
+              type="button"
+              variant="ghost"
               size="icon"
-              className={
-                currentPage <= 1
-                  ? 'pointer-events-none cursor-not-allowed opacity-50'
-                  : 'cursor-pointer'
-              }
-              onClick={() => currentPage > 1 && onPageChange(currentPage - 1)}
+              className={compact ? 'size-7' : undefined}
+              aria-label={t('dataTablePagination.previousPage')}
+              disabled={disabled || currentPage <= 1}
+              onClick={() => onPageChange(currentPage - 1)}
             >
-              <ChevronLeftIcon className="size-4" />
-            </PaginationLink>
+              <ChevronLeftIcon />
+            </Button>
           </PaginationItem>
 
-          {paginationRange.map((pageNumber, index) => {
-            if (pageNumber === DOTS) {
-              return (
-                <PaginationItem key={`dots-${index}`}>
+          {compact ? (
+            <PaginationItem>
+              <span
+                className="text-muted-foreground px-0.5 text-xs whitespace-nowrap tabular-nums"
+                aria-label={t('pagination.currentPage', { currentPage, totalPages })}
+              >
+                {currentPage} / {totalPages}
+              </span>
+            </PaginationItem>
+          ) : (
+            paginationRange.map((pageNumber, index) =>
+              pageNumber === DOTS ? (
+                <PaginationItem key={'dots-' + index}>
                   <PaginationEllipsis />
                 </PaginationItem>
+              ) : (
+                <PaginationItem key={pageNumber}>
+                  <Button
+                    type="button"
+                    variant={pageNumber === currentPage ? 'outline' : 'ghost'}
+                    size="icon"
+                    aria-current={pageNumber === currentPage ? 'page' : undefined}
+                    disabled={disabled}
+                    onClick={() => onPageChange(pageNumber as number)}
+                  >
+                    {pageNumber}
+                  </Button>
+                </PaginationItem>
               )
-            }
-
-            return (
-              <PaginationItem key={pageNumber}>
-                <PaginationLink
-                  onClick={() => onPageChange(pageNumber as number)}
-                  isActive={pageNumber === currentPage}
-                  className="cursor-pointer"
-                >
-                  {pageNumber}
-                </PaginationLink>
-              </PaginationItem>
             )
-          })}
+          )}
 
           <PaginationItem>
-            <PaginationLink
-              aria-label={t('dataTablePagination.nextPage')}
+            <Button
+              type="button"
+              variant="ghost"
               size="icon"
-              className={
-                currentPage >= totalPages
-                  ? 'pointer-events-none cursor-not-allowed opacity-50'
-                  : 'cursor-pointer'
-              }
-              onClick={() => currentPage < totalPages && onPageChange(currentPage + 1)}
+              className={compact ? 'size-7' : undefined}
+              aria-label={t('dataTablePagination.nextPage')}
+              disabled={disabled || currentPage >= totalPages}
+              onClick={() => onPageChange(currentPage + 1)}
             >
-              <ChevronRightIcon className="size-4" />
-            </PaginationLink>
+              <ChevronRightIcon />
+            </Button>
           </PaginationItem>
         </PaginationContent>
       </Pagination>
@@ -196,12 +206,13 @@ export function PaginationNav({
 }
 
 interface DataTablePaginationProps<TData> {
-  updatedAt: string
+  updatedAt: string | number
   refetch: () => void
   table: Table<TData>
   multipleHandlers?: MultipleHandler<TData>[]
   pageSizeOptions?: number[]
   totalItems?: number
+  className?: string
 }
 
 export function DataTablePagination<TData>({
@@ -211,18 +222,40 @@ export function DataTablePagination<TData>({
   multipleHandlers,
   pageSizeOptions = [10, 20, 50, 100, 200],
   totalItems,
+  className,
 }: DataTablePaginationProps<TData>) {
   const { t } = useTranslation()
+  const updatedAtText =
+    typeof updatedAt === 'string'
+      ? updatedAt
+      : updatedAt
+        ? new Date(updatedAt).toLocaleString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        : '--'
 
-  const currentPage = table.getState().pagination.pageIndex + 1
+  const { pageIndex, pageSize } = table.getState().pagination
+  const currentPage = pageIndex + 1
   const totalPages = table.getPageCount()
+  const total = table.options.manualPagination
+    ? totalItems
+    : (totalItems ?? table.getFilteredRowModel().rows.length)
+  const selected = table.getFilteredSelectedRowModel().rows.length
 
   const onPageChange = (page: number) => {
     table.setPageIndex(page - 1)
   }
 
   return (
-    <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      className={cn(
+        'flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between',
+        '[body:has([data-crater-agent-launcher])_&]:pe-20',
+        className
+      )}
+    >
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {table.getFilteredSelectedRowModel().rows.length > 0 &&
           multipleHandlers &&
@@ -270,19 +303,24 @@ export function DataTablePagination<TData>({
           variant="outline"
           size="icon"
           className="size-9"
+          type="button"
+          aria-label={t('dataTablePagination.refresh')}
           tooltipContent={t('dataTablePagination.refresh')}
           onClick={refetch}
         >
           <RefreshCcw className="h-3.5 w-3.5" />
         </TooltipButton>
         <Select
-          value={`${table.getState().pagination.pageSize}`}
+          value={`${pageSize}`}
           onValueChange={(value) => {
             table.setPagination({ pageIndex: 0, pageSize: Number(value) })
           }}
         >
-          <SelectTrigger className="bg-background h-9 w-[100px] pr-2 pl-3 text-xs">
-            <SelectValue placeholder={table.getState().pagination.pageSize} />
+          <SelectTrigger
+            aria-label={t('dataTablePagination.itemsPerPage', { count: pageSize })}
+            className="bg-background h-9 w-[100px] pr-2 pl-3 text-xs"
+          >
+            <SelectValue placeholder={pageSize} />
           </SelectTrigger>
           <SelectContent side="top">
             {pageSizeOptions.map((pageSize) => (
@@ -293,20 +331,13 @@ export function DataTablePagination<TData>({
           </SelectContent>
         </Select>
         <p className="text-muted-foreground min-w-0 pl-1.5 font-medium">
-          {t('dataTablePagination.updatedAt', { time: updatedAt })}
-          {', '}
-          {table.getFilteredSelectedRowModel().rows.length === 0 ? (
+          {t('dataTablePagination.updatedAt', { time: updatedAtText })}
+          {total !== undefined && (
             <>
-              {t('dataTablePagination.totalItems', {
-                count: totalItems ?? table.getFilteredRowModel().rows.length,
-              })}
-            </>
-          ) : (
-            <>
-              {t('dataTablePagination.selectedItems', {
-                selected: table.getFilteredSelectedRowModel().rows.length,
-                total: totalItems ?? table.getFilteredRowModel().rows.length,
-              })}
+              {', '}
+              {selected === 0
+                ? t('dataTablePagination.totalItems', { count: total })
+                : t('dataTablePagination.selectedItems', { selected, total })}
             </>
           )}
         </p>

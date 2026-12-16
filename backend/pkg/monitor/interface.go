@@ -1,9 +1,8 @@
 package monitor
 
 import (
+	"context"
 	"time"
-
-	"k8s.io/apimachinery/pkg/types"
 )
 
 // PrometheusClient is a client for Prometheus
@@ -21,6 +20,10 @@ type PrometheusInterface interface {
 
 	// QueryNodeGPUUtil queries the GPU utilization of a node in namespace
 	QueryNodeGPUUtilInNS(namespace string) []NodeGPUUtil
+
+	QueryGPUReadings(ctx context.Context, nodes []string, device string, since time.Duration, at time.Time) ([]GPUReading, error)
+
+	QueryNodeNetworkTrends(ctx context.Context, addresses []string, from, to time.Time) (*MetricTrend, error)
 
 	// QueryNodeGPUPodMapping queries the GPU-Pod mapping for a specific node
 	// Returns a map where key is GPU ID and value is NodeGPUUtil containing pod info
@@ -58,8 +61,10 @@ type PrometheusInterface interface {
 	// QueryPodProfileMetric queries the profile metric of a pod (used for AiJob)
 	QueryPodProfileMetric(namespace, podname string) (PodUtil, error)
 
-	// QueryProfileData queries the profile data of a pod
-	QueryProfileData(namespacedName types.NamespacedName, from time.Time) *ProfileData
+	// QueryProfileDataContext returns nil, nil when no samples are available.
+	QueryProfileDataContext(ctx context.Context, namespace string, podNames []string, from, to time.Time) (*ProfileData, error)
+
+	QueryJobMetricTrends(ctx context.Context, namespace string, podNames, metrics []string, from, to time.Time) (*MetricTrend, error)
 
 	GetPodOwner(podName string) string
 
@@ -70,4 +75,9 @@ type PrometheusInterface interface {
 
 	// GetLeastUsedGPUJobList returns the least used GPU job list
 	GetLeastUsedGPUJobList(podName, _time, util string) int
+
+	// QueryGPUUsageWindows evaluates the cleanup and reminder windows at the same instant.
+	QueryGPUUsageWindows(ctx context.Context, namespace string, cleanupMinutes, reminderMinutes, limit int, at time.Time) (
+		cleanup, reminder GPUUsageWindow, err error,
+	)
 }

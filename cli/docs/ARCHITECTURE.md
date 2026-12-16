@@ -6,15 +6,30 @@
 
 | 区域 | 职责（实现视角） |
 |------|------------------|
-| `cmd/` | Cobra 命令树、`RunE` 编排；读 flag；调用 `internal/api`、`internal/state`、`internal/credential` 等；成功时调用 `internal/output` 写 stdout；失败时 `return`（多为 `*clierror.Error`）。`cmd/root.go` 的 `Execute` 在调用 Cobra 前预扫描 `--json`、初始化语言与帮助、`handleError` + `exitCodeFor` + `os.Exit`。 |
+| `cmd/` | Cobra 命令树、`RunE` 编排；读 flag；调用 `internal/api`、`internal/session` 等；成功时调用 `internal/output` 写 stdout；失败时 `return`（多为 `*clierror.Error`）。`cmd/root.go` 的 `Execute` 在调用 Cobra 前预扫描 `--json`、初始化语言与帮助、`handleError` + `exitCodeFor` + `os.Exit`。 |
 | `internal/api/` | 与 Crater 平台的 HTTP：拼 URL、发请求、按 `Response[T]` 解包；定义 `RequestError`、`NetworkError` 等供上层映射。 |
 | `internal/clierror/` | 结构化 CLI 错误类型 `Error`（`Category` / `Code` / `Message` / `Context`），供 `cmd` 返回、`internal/output` 渲染。 |
 | `internal/output/` | 成功 JSON 信封与编码；错误写到 stderr 的渲染。不负责退出码与进程退出。 |
-| `internal/state/`、`internal/credential/`、`internal/i18n/` | 本地状态、凭据存储、文案与语言。 |
+| `internal/state/`、`internal/session/`、`internal/i18n/` | 本地状态（含明文 token）、session 门面、文案与语言。 |
+| `internal/version/` | CLI 产品版本、源码提交、构建类型、构建时间、Go/平台信息，以及独立的 CLI / 后端 API 兼容版本。 |
 | `internal/snaptest/` | 快照测试工具库：构建 `crater` 二进制、运行子进程、收集 `stdout/stderr/exit`、读写与比对 `txtar` golden。仅供测试包使用。 |
 | `pkg/errorcodes/` | 稳定字符串错误码、`Category` 常量、与退出码映射 `ExitCodeForCategory`。 |
 | `skills/` | 面向平台用户 AI Agent 分发的 Skills，按 `crater-cli-<domain>` 组织；用于说明如何安全调用 CLI，不参与二进制运行时。 |
 | `skill-template/` | 编写 Skills 时复用的模板材料，用于保持领域 Skill 与 references 的结构一致。 |
+| `hack/`、`npm/` | 可发布二进制的构建/聚合脚本，以及 npm 入口包、平台选择器和包生成/发布工具。 |
+
+## 构建与分发
+
+`cli/Makefile` 的 `release-build` 接收 `GOOS`、`GOARCH`、`OUTPUT` 和四个版本字段，以 `CGO_ENABLED=0` 构建原生二进制。`hack/build-release-artifact.sh` 为 Linux、macOS、Windows 的 `amd64` / `arm64` 六种目标补充 LICENSE、NOTICE 与 README，供 npm 打包使用。
+
+npm 分发采用“一个入口包 + 六个平台包”：
+
+- `@raids-lab/crater-cli` 提供 Node 启动器和 `crater` bin 映射。
+- `@raids-lab/crater-cli-<platform>-<arch>` 只包含一个原生二进制，并通过 package.json 的 `os` / `cpu` 限制安装平台。
+- 入口包把六个平台包固定为同版本 `optionalDependencies`。`npm/lib/platform.cjs` 将 Node 的 `win32` / `x64` 等命名映射到 Go 的 `windows` / `amd64` 构建产物，运行时只启动当前平台的二进制。
+- `npm/scripts/build-packages.mjs` 从 workflow 汇总的原生二进制生成七个可发布目录。workflow 将它们打包为 tarball，先通过独立 job 暂存六个平台包，全部成功后再暂存入口包；公开发布由维护者在 npm 审批完成。
+
+`.github/workflows/cli-pr.yml` 与 `cli-release.yml` 都先运行 `make pre-commit-check`（CLI 单元测试、快照和 npm 打包脚本测试），再由六个独立 job 交叉编译，汇总构建产物并打包全部七个 npm tarball，最后在 Linux 上安装入口包进行冒烟测试。PR 使用 `0.0.0` 作为仅供打包的 npm 版本，不向 npm 提交；正式发布 workflow 只接受精确的 `vX.Y.Z` tag，在确认远端 tag 仍指向原始 commit 后暂存 npm 包，等待维护者审批，不创建 GitHub Release。正式 tag 同时直接触发现有的前端、后端、Storage 与 Helm workflow；GitHub Release 若由维护者填写，只作为更新说明，不触发任何 workflow。
 
 ## AI Agent Skills
 
@@ -54,7 +69,11 @@ CLI 与 Crater 平台之间的请求、响应解析与传输层异常，集中�
 - `compatibility.go`：调用公开的 `/api/cli/compatibility` 并解包版本范围与可选后端构建信息；`internal/version` 保存 CLI 当前 API 版本、最低后端 API 版本与产品版本，统一客户端据此写入 `User-Agent` 和 `X-Crater-API-Version`。兼容性判断只读取 API 版本字段；后端产品版本、短提交 SHA、构建类型和构建时间仅用于诊断展示。
 - 按域文件（如 `auth.go`）：该域请求/响应 DTO、对外小接口（如 `AuthClient`）、`NewXxxClient` 及 `(*Client)` 上的 HTTP 方法；测试可注入假实现而不必连网。
 
+账户上下文命令复用 `internal/api/auth.go` 的认证 DTO：`CurrentAccount` 从 `/api/auth/check` 获取服务端确认的当前账户，`SwitchAccount` 调用 `/api/v1/auth/switch` 获取目标账户的凭据。命令层通过 `activeAPIClientWithContext` 在请求前记录登录身份，校验切换响应后通过会话客户端成对更新该身份的访问令牌和刷新令牌；即使请求期间激活身份发生变化，也不会把新 token 写入另一个身份。当前账户始终由服务端查询，不另建本地账户缓存，切换结果的用户输出只包含身份标识和账户上下文。
+
 `cmd` 将 `RequestError` / `NetworkError` 等映射为 `*clierror.Error`（见 `cmd/errors.go` 的 `cliErrFromAPI` 与 `apiCodeForHTTP`）；`internal/api` 不打印、不决定 `--json`。
+
+账户 API 通过 `response.go` 的 `errorFromRequest` 先保留已收到的 HTTP 错误，再处理响应解码失败，避免将非法 JSON 的 401、403 或 5xx 误报为网络故障。响应体无法解码时使用安全的错误说明，不把可能包含凭据的原始响应输出给用户。
 
 只有 `cmd/compatibility.go` 实现的显式 `crater compatibility` 命令调用版本握手接口，并使用独立短超时。该命令在命令层把接口 404 特殊映射为 `ERR_API_VERSION_MISMATCH`，同时保留底层 HTTP context；`internal/api` 仍按普通 `RequestError` 表达 404，因此其他命令不受影响。普通业务命令和登录命令不自动握手；统一客户端只负责在所有请求上携带诊断 Header。诊断结果不会改变接口响应，也不会成为其他请求的门禁。
 
@@ -84,14 +103,41 @@ CLI 与 Crater 平台之间的请求、响应解析与传输层异常，集中�
 
 该模式禁止访问外部网络、真实 Crater 平台以及测试启动前已存在的有状态本地服务。fixture 的响应必须由测试代码固定且不依赖机器外部状态；运行快照的环境必须支持测试进程 loopback bind 和 CLI 子进程 loopback connect。
 
+## 作业连接与命令执行
+
+`job ssh --connect` 通过统一 session/API 客户端取得 SSH 地址，再以独立 argv 调用本机 OpenSSH。容器 sshd 负责认证和登录环境。`job ssh` 默认打印地址。交互前检查 TTY、选项和本机依赖。
+
+`cmd/job_exec.go` 负责 argv 校验、可取消的 stdin、本地终端 raw 模式与恢复、尺寸变化和输出。`internal/api/job_exec.go` 负责 Bearer Header 鉴权的 WebSocket 握手、协议帧和流生命周期；不访问本地凭据、不输出用户消息。省略命令时进入用户 shell；显式命令保留 argv，不依赖节点架构或 GPU 厂商。测试沙箱的 HTTP 失败模拟仍通过统一客户端；WebSocket 的 `passthrough` 同样限制为测试管理的 loopback fixture。
+
+后端 `GET /api/v1/vcjobs/{name}/exec` 在升级连接前检查当前用户与项目、读取 live Volcano Job，并用 live UID 的 controller owner reference 校验 Pod 归属。该 GET 具有执行副作用，认证中间件会按写操作重新验证账户权限。`internal/service/vcjob/exec.go` 选择运行中容器；`pkg/jobexec` 转发 Kubernetes exec 流，不更改已有浏览器终端协议。`pkg/jobsession` 拥有exec 的 POSIX 会话脚本、账户解析、用户切换和限时环境探测。非 TTY 命令探测出的环境值通过 Kubernetes stdin 的私有前缀传递，包装器按字节长度读取后再把剩余 stdin 交给用户命令；环境值不进入 exec URL、日志或 CLI 响应。TTY 命令由用户登录 shell 加载配置后执行安全引用的 argv，不向 PTY 发送环境前缀，避免回显或 canonical 输入处理泄漏环境。
+
+SSH 的访问策略保留平台管理员权限，exec 始终要求当前账户中本人拥有；两者在读取 live 资源前通过 `CheckSessionAccess` 校验。SSH 根据首个 task 模板的主容器名选择目标，不因 Pod 注入 sidecar 而要求额外参数。网页终端保留原有 query-token 和 `op:stdin/resize` 协议，不接入新的 exec 协议。
+
+WebSocket 子协议为 `crater.exec.v1`。目标选择通过 `pod`、`container` query 发送；token 使用 Header、命令使用首帧，均不写入 URL。JSON 帧如下：
+
+| 方向 | type | 载荷与含义 |
+|---|---|---|
+| CLI → 后端 | `start` | `command` 为原始 argv 数组（空数组表示交互 shell，要求 stdin/tty），`env_mode` 为 `user`（默认）或 `container`，`stdin`、`tty` 为布尔值，`cols`、`rows` 为可选初始尺寸；10 秒内发送，帧最大 1 MiB。 |
+| 后端 → CLI | `ready` | 服务端确认的 `namespace`、`pod`、`container`，在输出之前发送。 |
+| CLI → 后端 | `stdin`、`eof`、`resize` | `stdin.data` 为 Base64 字节；`eof` 只关闭输入；`resize` 提供正数 `cols`、`rows`。 |
+| 后端 → CLI | `stdout`、`stderr` | `data` 为 Base64 字节，保留二进制内容与跨帧 UTF-8；TTY 模式输出合并。 |
+| 后端 → CLI | `exit`、`error` | `exit.exit_code` 为命令状态，包含零；`error.message` 为平台执行错误。关闭连接不等于成功。 |
+
+后端定期发送 ping 保持空闲会话，写操作有超时。CLI 的 stdin/尺寸同步网络写入失败会停止相应发送协程，接收侧继续读取输出和最终退出帧；本地 stdin 读取失败或用户取消仍关闭会话。断连与取消会关闭 socket、stdin pipe 和尺寸队列，取消 Kubernetes exec；CLI 完成后取消输入读取并恢复终端。JSON 捕获限制在命令层实施，普通模式流式输出。
+
+后端与 CLI 的 `APIVersion` 为 13。API v9 提供节点详情的可选 `cpuModel` 字段，API v10 引入管理员作业 exec 的作用域和确认，API v11 提供数据库列表分页。旧后端缺少 `cpuModel` 时 CLI 将型号显示为 -。API v12 增加用户字段配置接口。API v13 将工单列表默认顺序统一为创建时间倒序，同一时间按 ID 倒序。CLI 在所有读取模式中显式请求 `sort=-createdAt`。API v12 后端支持该排序和用户字段接口，因此 `MinSupportedBackendAPIVersion` 为 12。v12 及更早 CLI 在全量读取后仍按状态重排，v13 后端将 `MinSupportedCLIAPIVersion` 设为 13。`job exec` 继续使用 API v7 引入的 WebSocket 接口。SSH 使用既有地址接口。`crater compatibility` 是单独执行的诊断命令，其他命令直接调用各自的接口并处理返回的错误。
+
 ## 列表分页
 
 列表分页由 `internal/api` 的传输模型与 `cmd` 的公共展示 helper 两层协作：
 
-- `internal/api/pagination.go` 定义 typed `ListOptions`、`Page[T]`、默认页大小 `15` 与 `FetchAllPages`。支持分页的域客户端负责把这些选项转换成端点真实 query（例如 Job 使用 `page_size`，download 使用 `pageSize`），命令层不手写分页 URL。
+- `internal/api/pagination.go` 定义 typed `ListOptions`、`Page[T]`、默认页大小 `15` 与 `FetchAllPages`。支持数据库分页的域客户端统一发送 `page` / `page_size`。公共解码器要求响应页码与请求一致，接受服务端调小的正整数 `page_size`。逐页聚合时，各页返回的页大小必须一致。需要逐页聚合的资源列表通过 `FetchAllResourcePages` 校验每批数据。
 - `cmd/list_options.go` 统一挂载 `--page` / `--page-size` / `--all-pages`、收集分页用法问题、本地切页、构造 `data.pagination` 与打印表格页摘要。服务端分页命令使用 `--all-pages` 且用户未显式指定 `--page-size` 时，公共解析器采用对应端点最大批量；显式值保持不变。领域命令先把分页问题和自己的筛选问题合并，再一次返回 `errUsageFromIssues`。
 - Job 与 download 列表使用服务端分页。Job 还支持 owner / 时间范围等本地筛选：存在这些筛选时，命令先以服务端允许的批次顺序拉取全部候选页，再筛选并按用户请求的页大小重新切页；无本地筛选时保留后端返回的页码和总数。
-- Node Pod、Job Pod、审批工单、管理员用户、镜像/构建记录和计费作业等数组端点使用本地分页：typed 响应先经过命令约定的过滤与稳定排序，再调用公共 helper。`--all-pages` 绕过本地截断；JSON 完整结果省略 `pagination`。
+- 资源规格单次读取原完整数组。Node Pod 从原 Pod 列表端点单次读取完整数组，在 CLI 中筛选、稳定排序后本地分页，不发送页码或游标。Job Pod 和计费作业保留既有本地分页。审批工单、管理员用户和镜像记录在后端可直接处理全部筛选时请求目标页。涉及创建者、显示昵称、镜像类型或架构等本地条件时，先通过已有的完整列表接口一次读取候选数据，再按命令语义筛选、分页。镜像构建列表直接请求目标页，`--all-pages` 时逐页聚合。JSON 完整结果省略 `pagination`。
+- 完整资源列表保留领域排序，在聚合期间按唯一标识检查重复并核对各页总数。Job 使用 `jobName`，数据集、账户与成员、模板、用户、工单和镜像/构建使用数值 ID。检测到变化时整条命令失败，调用方可重试。多个 offset 请求读取的记录可能来自不同时间点。
+- 普通下载列表调用用户端分页接口，由 Backend 执行筛选和分页，并保留响应中的状态 `summary`。`model-download ls` 直接复用该命令入口。缺少分页元数据的响应通过通用 API 错误路径保留实际 HTTP 状态，普通下载命令不调用版本握手接口。管理员下载使用独立的管理员端点，指定 `include_summary=false`。普通单页请求直接返回服务端筛选后的页。管理员名称搜索超出后端长度限制或需保留特殊字符的字面匹配时，CLI 一次读取该类别的管理员下载数组，在本地完成精确筛选、排序并重新分页。`--all-pages` 在每页请求上保留筛选条件，按 ID 倒序遍历，汇总后按更新时间和 ID 倒序输出。
+- 操作日志使用独立的 `--page` / `--limit` 契约。每个逻辑页只发送一次请求。`limit` 在 200 以内时发送 `page_size`，超过 200 时发送历史 `limit`。成功信封保留 `items` 和 `total`。
 
 这样，服务端和本地列表向用户暴露相同的 JSON / 表格契约，但 `total` 始终描述最终筛选结果，而不是某个中间候选页。
 
@@ -100,7 +146,7 @@ CLI 与 Crater 平台之间的请求、响应解析与传输层异常，集中�
 CLI 的快照测试与可复现测试通过环境变量实现“网络与存储”两类外部副作用隔离：
 
 - **网络隔离**：`CRATER_TEST_SANDBOX_HTTP` 由 `internal/api/client.go` 的 `applyHTTPSim` 实现；通常统一模拟传输层失败（如超时、404），成功快照可按上节契约仅放行测试管理的 loopback fixture。
-- **存储隔离**：`CRATER_TEST_SANDBOX=1` 由 `internal/session` 实现。开启后，`session` 返回稳定的 fake session（多账号上下文 + fake token），并使写入操作 no-op，从而避免触达开发者真实 `state.json` 与 OS keyring。
+- **存储隔离**：`CRATER_TEST_SANDBOX=1` 由 `internal/session` 实现。开启后，`session` 返回稳定的 fake session（多账号上下文 + fake token），并使写入操作 no-op，从而避免触达开发者真实 `state.json`。
 
 该机制的目的有二：
 
@@ -139,7 +185,7 @@ CLI 的快照测试与可复现测试通过环境变量实现“网络与存储�
 
 - 测试进程先构建 `crater` 可执行文件（由 `internal/snaptest` 内部一次性完成），再以子进程方式运行各用例。
 - 运行环境由快照 harness 统一设置：隔离 HOME、固定 `CRATER_LANG` 与 `LANG/LC_ALL`、关闭交互（用例通常显式传 `--no-interactive`），并默认开启存储沙箱 `CRATER_TEST_SANDBOX=1`，以确保不同机器输出一致。
-- `snapshot-check`、`snapshot-update`、`test` 与 `pre-commit-check` 都会通过 `cli/test/snapshots/**` 自动执行快照用例；包含成功 fixture 的用例会在测试进程内启动并关闭 loopback Server，因此这些目标的运行环境必须允许 loopback bind/connect。
+- `snapshot-check`、`snapshot-update` 与 `pre-commit-check` 都会通过 `cli/test/snapshots/**` 自动执行快照用例；包含成功 fixture 的用例会在测试进程内启动并关闭 loopback Server，因此这些目标的运行环境必须允许 loopback bind/connect。
 
 ### 多语言支持
 
@@ -153,4 +199,8 @@ CLI 的多语言由 `internal/i18n` 提供，命令层只负责“选择语言�
 
 ## 本地数据与配置
 
-`internal/state` 管理 `state.json` 等；`internal/credential` 对接系统 keyring 存 token；`internal/i18n` 提供多语言文案。命令层读写这些模块，与网络包解耦。
+`internal/state` 管理 `state.json`（身份摘要与 access、refresh token 明文同文件）；`internal/session` 是命令层读写本地状态与 token 的入口，输出前必须去掉 `token` 和 `refresh_token`；`internal/i18n` 提供多语言文案。命令层不应直接拼配置路径或把磁盘上的 `AuthInfo` 原样打到 stdout。
+
+状态保存由 `internal/state.Manager.Save` 统一负责：在目标文件同目录创建权限为 `0600` 的临时文件，完成写入、同步与关闭后通过重命名替换 `state.json`。发布前失败不会截断原文件，临时文件在失败后清理；成功保存后的文件权限为 `0600`。
+
+会话状态修改在跨进程文件锁内重新读取状态，然后用同一套原子保存流程写回。续期与项目切换在写入前比较发起请求时的身份与令牌对，避免覆盖较新的凭据。统一客户端处理 HTTP 过期响应，exec 握手复用相同的续期逻辑。storage 文件请求在入口读取 access token 的过期时间，仅在令牌已过期且有刷新令牌时续期，然后发送请求。storage 仍负责验签和鉴权。

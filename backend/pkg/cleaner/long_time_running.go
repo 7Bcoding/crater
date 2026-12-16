@@ -2,192 +2,97 @@ package cleaner
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"math"
 	"time"
 
-	"github.com/samber/lo"
-	"k8s.io/klog/v2"
 	batch "volcano.sh/apis/pkg/apis/batch/v1alpha1"
 
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
 	"github.com/raids-lab/crater/pkg/alert"
-	"github.com/raids-lab/crater/pkg/utils"
 )
 
 type CleanLongTimeRunningJobsRequest struct {
-	BatchDays       *int `form:"batchDays"`
-	InteractiveDays *int `form:"interactiveDays"`
+	BatchDays       *int `json:"batchDays,omitempty" form:"batchDays"`
+	InteractiveDays *int `json:"interactiveDays,omitempty" form:"interactiveDays"`
 }
 
-func CleanLongTimeRunningJobs(c context.Context, clients *Clients, req *CleanLongTimeRunningJobsRequest) (map[string][]string, error) {
-	if req == nil {
-		err := errors.New("invalid request")
-		return nil, err
-	}
-	var (
-		batchJobTimeout       time.Duration
-		interactiveJobTimeout time.Duration
-	)
-	if req.BatchDays != nil {
-		batchDays := *req.BatchDays
-		if batchDays <= 0 {
-			err := errors.New("batchDays must be greater than 0")
-			return nil, err
-		}
-		batchJobTimeout = time.Duration(batchDays) * 24 * time.Hour
-	}
-	if req.InteractiveDays != nil {
-		interactiveDays := *req.InteractiveDays
-		if interactiveDays <= 0 {
-			err := errors.New("interactiveDays must be greater than 0")
-			return nil, err
-		}
-		interactiveJobTimeout = time.Duration(interactiveDays) * 24 * time.Hour
-	}
+const (
+	policyDay = 24 * time.Hour
+	// LongRunningReminderLead is the interval before the runtime threshold.
+	LongRunningReminderLead = policyDay
+)
 
-	defaultRemindTime := 24 * time.Hour
-
-	remindJobList, deletionJobList := cleanLongTimeRunningJobs(c, clients, batchJobTimeout, interactiveJobTimeout, defaultRemindTime)
-	ret := map[string][]string{
-		"reminded": remindJobList,
-		"deleted":  deletionJobList,
-	}
-	return ret, nil
-}
-
-func cleanLongTimeRunningJobs(
-	c context.Context,
-	clients *Clients,
-	batchJobTimeout,
-	interactiveJobTimeout,
-	defaultRemindTime time.Duration,
-) (remindJobList, deletionJobList []string) {
-	// 返回待删除作业、待提醒作业
-	// 只考虑vcjob
-	deletionJobs, reamindJobs := classifyLongTimeJobs(c, batchJobTimeout, interactiveJobTimeout, defaultRemindTime)
-	deletionJobList = []string{}
-	remindJobList = []string{}
-
-	// 删除作业
-	for _, job := range deletionJobs {
-		err := freeLongTimeVCjob(c, clients, job)
-		if err != nil {
-			klog.Errorf("Failed to delete job %s: %v", job.JobName, err)
-			continue
-		}
-		deletionJobList = append(deletionJobList, job.JobName)
-	}
-
-	// 提醒作业
-	deleteTime := utils.GetLocalTime().Add(defaultRemindTime)
-	for _, job := range reamindJobs {
-		err := remindLongTimeVCjob(c, job, deleteTime)
-		if err != nil {
-			klog.Errorf("Failed to remind job %s: %v", job.JobName, err)
-			continue
-		}
-		remindJobList = append(remindJobList, job.JobName)
-	}
-
-	return remindJobList, deletionJobList
-}
-
-func freeLongTimeVCjob(c context.Context, clients *Clients, job *model.Job) error {
-	err := deleteVCjobInCluster(c, clients, job)
-	if err != nil {
+func (req CleanLongTimeRunningJobsRequest) Validate() error {
+	if _, err := runningTimeout(req.BatchDays, "batchDays"); err != nil {
 		return err
 	}
-
-	if !job.AlertEnabled {
-		// 不需要发送邮件
-		return nil
-	}
-
-	// 发送邮件
-	alertMgr := alert.GetAlertMgr()
-	if err := alertMgr.CleanJob(c, job.JobName, nil); err != nil {
-		klog.Errorf("Send Alarm Email failed for job %s", job.JobName)
+	if _, err := runningTimeout(req.InteractiveDays, "interactiveDays"); err != nil {
 		return err
 	}
-
+	if req.BatchDays == nil && req.InteractiveDays == nil {
+		return fmt.Errorf("batchDays or interactiveDays is required")
+	}
 	return nil
 }
 
-func remindLongTimeVCjob(c context.Context, job *model.Job, deleteTime time.Time) error {
-	if !job.AlertEnabled {
-		// 不需要发送邮件
-		klog.Infof("Job %s is not alert enabled", job.JobName)
-		return nil
+// ExceedsRuntime applies the configured threshold for the job type, when enabled.
+func (req CleanLongTimeRunningJobsRequest) ExceedsRuntime(jobType model.JobType, age, reminderLead time.Duration) bool {
+	days := req.BatchDays
+	if jobType == model.JobTypeJupyter || jobType == model.JobTypeWebIDE {
+		days = req.InteractiveDays
 	}
-
-	// 发送邮件
-	alertMgr := alert.GetAlertMgr()
-	if err := alertMgr.RemindLongTimeRunningJob(c, job.JobName, deleteTime, nil); err != nil {
-		klog.Errorf("Send Alarm Email failed for job %s", job.JobName)
-		return err
-	}
-
-	return nil
+	timeout, err := runningTimeout(days, "runtime limit")
+	return err == nil && timeout > 0 && age > timeout-reminderLead
 }
 
-func classifyLongTimeJobs(
-	c context.Context, batchJobTimeout, interactiveJobTimeout, defaultRemindTime time.Duration) (deletionJobs, reamindJobs []*model.Job) {
-	deletionJobs = getLongTimeVCjobs(c, batchJobTimeout, interactiveJobTimeout)
-	toRemindjobs := getLongTimeVCjobs(c, batchJobTimeout-defaultRemindTime, interactiveJobTimeout-defaultRemindTime)
-
-	deletionMap := make(map[string]bool)
-	for _, job := range deletionJobs {
-		deletionMap[job.JobName] = true
+func runningTimeout(days *int, field string) (time.Duration, error) {
+	if days == nil {
+		return 0, nil
 	}
-	reamindJobs = []*model.Job{}
-	for _, job := range toRemindjobs {
-		if _, ok := deletionMap[job.JobName]; ok {
-			continue
-		}
-		reamindJobs = append(reamindJobs, job)
+	if *days <= 0 || int64(*days) > math.MaxInt64/int64(policyDay) {
+		return 0, fmt.Errorf("%s is outside the supported day range", field)
 	}
-
-	return
+	return time.Duration(*days) * policyDay, nil
 }
 
-func getLongTimeVCjobs(c context.Context, batchTimeout, interactiveTimeout time.Duration) []*model.Job {
-	jobDB := query.Job
-	runningJobs, err := jobDB.WithContext(c).Where(jobDB.Status.Eq(string(batch.Running))).Find()
-
-	if err != nil {
-		klog.Errorf("Failed to get running jobs: %v", err)
-		return nil
+// CleanLongTimeRunningJobs cleans and reminds jobs whose running time meets the configured limits.
+func CleanLongTimeRunningJobs(
+	ctx context.Context, clients *Clients, req CleanLongTimeRunningJobsRequest, paused bool,
+) (CleanupResult, error) {
+	var result CleanupResult
+	if err := req.Validate(); err != nil {
+		return result, err
 	}
-
-	whiteList, err := getJobWhiteList(c)
+	j := query.Job
+	running, err := j.WithContext(ctx).Where(j.Status.Eq(string(batch.Running))).Find()
 	if err != nil {
-		// 拿不到白名单，就不进行清理，以免"误伤"
-		klog.Errorf("Failed to get job white list: %v", err)
-		return nil
+		return result, fmt.Errorf("list running jobs: %w", err)
 	}
-
-	jobList := []*model.Job{}
-
 	now := time.Now()
-	for _, job := range runningJobs {
-		// 过滤掉白名单中的作业
-		if lo.Contains(whiteList, job.JobName) {
+	for _, job := range running {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		age := now.Sub(job.RunningTimestamp)
+		if job.RunningTimestamp.IsZero() || !req.ExceedsRuntime(job.JobType, age, LongRunningReminderLead) {
 			continue
 		}
-
-		jobAge := now.Sub(job.RunningTimestamp)
-		shouldCheck := false
-		if job.JobType == model.JobTypeJupyter || job.JobType == model.JobTypeWebIDE {
-			shouldCheck = jobAge > interactiveTimeout
-		} else {
-			shouldCheck = jobAge > batchTimeout
-		}
-		if !shouldCheck {
+		if job.LockedTimestamp.After(now) {
+			result.skip(job.JobName, "policy", skipJobLocked)
 			continue
 		}
-
-		jobList = append(jobList, job)
+		if req.ExceedsRuntime(job.JobType, age, 0) {
+			result.deleteRunningJob(ctx, clients, job, nil, alert.AlertInterface.CleanJob)
+			continue
+		}
+		if !job.AlertEnabled {
+			result.skip(job.JobName, "remind", "notification_disabled")
+			continue
+		}
+		status, err := clients.notifications().RemindLongTimeRunningJob(ctx, job.JobName, paused)
+		result.notification(job.JobName, "remind", status, err)
 	}
-	return jobList
+	return result, ctx.Err()
 }

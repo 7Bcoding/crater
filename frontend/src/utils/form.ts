@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import i18n from 'i18next'
 import { z } from 'zod'
 
 import { MetadataFormType } from '@/components/form/types'
@@ -136,32 +137,59 @@ export enum VolumeMountType {
   DataType,
 }
 
-export const volumeMountsSchema = z.array(
-  z.object({
-    type: z.number().int(),
-    subPath: z.string().min(1, {
-      message: '挂载源不能为空',
-    }),
-    datasetID: z.number().int().nonnegative().optional(),
-    mountPath: z
-      .string()
-      .min(1, {
-        message: '挂载到容器中的路径不能为空',
-      })
-      .refine((value) => value.startsWith('/'), {
-        message: '路径需以单个斜杠 `/` 开头',
-      })
-      .refine((value) => !value.includes('..'), {
-        message: '禁止使用相对路径 `..`',
-      })
-      .refine((value) => !value.includes('//'), {
-        message: '避免使用多个连续的斜杠 `//`',
-      })
-      .refine((value) => value !== '/', {
-        message: '禁止挂载到根目录 `/`',
+export const volumeMountsSchema = z
+  .array(
+    z.object({
+      type: z.number().int(),
+      subPath: z.string().min(1, {
+        message: '挂载源不能为空',
       }),
+      datasetID: z.number().int().nonnegative().optional(),
+      mountPath: z
+        .string()
+        .min(1, {
+          message: '挂载到容器中的路径不能为空',
+        })
+        .refine((value) => value.startsWith('/'), {
+          message: '路径需以单个斜杠 `/` 开头',
+        })
+        .refine((value) => !value.includes('..'), {
+          message: '禁止使用相对路径 `..`',
+        })
+        .refine((value) => !value.includes('//'), {
+          message: '避免使用多个连续的斜杠 `//`',
+        })
+        .refine((value) => value !== '/', {
+          message: '禁止挂载到根目录 `/`',
+        }),
+    })
+  )
+  .superRefine((mounts, ctx) => {
+    const indicesByPath = new Map<string, number[]>()
+    mounts.forEach((mount, index) => {
+      // Treat trailing slashes and /./ as the same container mount point.
+      const path =
+        '/' +
+        mount.mountPath
+          .split('/')
+          .filter((part) => part && part !== '.')
+          .join('/')
+      if (path === '/') return
+      const indices = indicesByPath.get(path) ?? []
+      indices.push(index)
+      indicesByPath.set(path, indices)
+    })
+    for (const [path, indices] of indicesByPath) {
+      if (indices.length < 2) continue
+      for (const index of indices) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'mountPath'],
+          message: i18n.t('mountSelection.duplicateMountPoint', { path }),
+        })
+      }
+    }
   })
-)
 
 export type VolumeMountsSchema = z.infer<typeof volumeMountsSchema>
 
@@ -312,7 +340,7 @@ const importFromJobSubmitJson = <T>(
     version = migration.to
   }
 
-  return data as T
+  return (metadata.normalizeImportedData ? metadata.normalizeImportedData(data) : data) as T
 }
 
 // usage: importFromJsonFile<FormData>(metadata, file)
@@ -363,24 +391,50 @@ export const ensureImageCompatibility = (
   return imageField
 }
 
-export const convertToResourceList = (resource: ResourceSchema): V1ResourceList => {
-  const k8sResource: V1ResourceList = {
+export function requestedAccelerators(resource: ResourceSchema) {
+  const { gpu, network, vgpu } = resource
+  const hasGPU = Boolean(gpu.model) && gpu.count > 0
+  return {
+    gpu: hasGPU ? gpu : undefined,
+    rdma: hasGPU && network.enabled ? network.model || undefined : undefined,
+    vgpu: hasGPU && vgpu.enabled && vgpu.models?.length ? vgpu.models : undefined,
+  }
+}
+
+export const convertToResourceList = (resource: ResourceSchema): Record<string, string> => {
+  const { gpu, rdma, vgpu } = requestedAccelerators(resource)
+  const k8sResource: Record<string, string> = {
     cpu: `${resource.cpu}`,
     memory: `${resource.memory}Gi`,
   }
-  if (resource.gpu.model && resource.gpu.count > 0) {
-    if (resource.network.enabled && resource.network.model) {
-      k8sResource[resource.network.model] = '1'
-    }
-    if (resource.vgpu.enabled && resource.vgpu.models && resource.vgpu.models?.length > 0) {
-      resource.vgpu.models.forEach((model) => {
-        k8sResource[model.label] = `${model.value}`
-      })
-    }
-    k8sResource[resource.gpu.model] = `${resource.gpu.count}`
-  }
+  if (rdma) k8sResource[rdma] = '1'
+  vgpu?.forEach(({ label, value }) => {
+    k8sResource[label] = `${value}`
+  })
+  if (gpu?.model) k8sResource[gpu.model] = `${gpu.count}`
   return k8sResource
 }
+
+export function convertToTaskRequest(task: TaskSchema) {
+  const { taskName, replicas, resource, image, command, workingDir, ports } = task
+  return {
+    name: taskName,
+    replicas,
+    resource: convertToResourceList(resource),
+    image,
+    command,
+    workingDir,
+    ports,
+  }
+}
+
+// Selecting a different accelerator also clears options tied to the old model.
+export const gpuDependentDefaults = {
+  'network.enabled': false,
+  'network.model': '',
+  'vgpu.enabled': false,
+  'vgpu.models': [],
+} as const
 
 const multiplyQuantity = (val: string, factor: number): string => {
   const match = val.match(/^([0-9]*\.?[0-9]+)(.*)$/)

@@ -14,13 +14,12 @@
  * limitations under the License.
  */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useRouter } from '@tanstack/react-router'
 import { t } from 'i18next'
 import { useAtomValue } from 'jotai'
-import { HammerIcon, LayoutGridIcon, PickaxeIcon } from 'lucide-react'
-import { CirclePlusIcon, XIcon } from 'lucide-react'
+import { CirclePlusIcon, HammerIcon, LayoutGridIcon, PickaxeIcon, XIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useFieldArray, useForm } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -40,15 +39,23 @@ import {
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
+import { AgentActionButton } from '@/components/agent/agent-action-button'
+import { agentFormCapabilities } from '@/components/agent/form-capabilities'
+import { jobFormGuidance, pytorchJobFormFields } from '@/components/agent/job-form-guidance'
+import {
+  defineAgentFormFields,
+  useAgentFormCapability,
+} from '@/components/agent/use-agent-form-capability'
+import { useAgentJobSubmission } from '@/components/agent/use-agent-job-submission'
 import { VolumeMountsCard } from '@/components/form/data-mount-form-field'
 import { EnvFormCard } from '@/components/form/env-form-field'
-import FormExportButton from '@/components/form/form-export-button'
-import FormImportButton from '@/components/form/form-import-button'
+import { FormConfigMenu } from '@/components/form/form-config-actions'
 import FormLabelMust from '@/components/form/form-label-must'
 import { ImageFormField } from '@/components/form/image-form-field'
 import { OtherOptionsFormCard } from '@/components/form/other-options-form-field'
 import { ResourceFormFields } from '@/components/form/resource-form-field'
 import { TemplateInfo } from '@/components/form/template-info'
+import { TensorboardLogDirFormField } from '@/components/form/tensorboard-log-dir-form-field'
 import { MetadataFormPytorch } from '@/components/form/types'
 import { CreateBillingBlockDialog } from '@/components/job/create-billing-block-dialog'
 import { JobSubmitButton } from '@/components/job/job-submit-button'
@@ -57,15 +64,16 @@ import { PublishConfigForm } from '@/components/job/publish'
 import CardTitle from '@/components/label/card-title'
 import PageTitle from '@/components/layout/page-title'
 
-import { apiPytorchCreate } from '@/services/api/vcjob'
+import { type ConfirmJobSubmission, apiPytorchCreate } from '@/services/api/vcjob'
 
 import { useJobCreateBillingBlockDialog } from '@/hooks/use-job-create-billing-block'
+import { useTemplateLoader } from '@/hooks/use-template-loader'
 
 import {
   NodeSelectorMode,
   VolumeMountType,
   buildNodeSelectors,
-  convertToResourceList,
+  convertToTaskRequest,
   defaultResource,
   ensureImageCompatibility,
   envsSchema,
@@ -77,7 +85,7 @@ import {
   volumeMountsSchema,
 } from '@/utils/form'
 import { atomUserInfo } from '@/utils/store'
-import { showErrorToast } from '@/utils/toast'
+import { getDefaultTensorboardLogDir, withTensorboardLogDirEnv } from '@/utils/tensorboard'
 
 export const Route = createFileRoute('/portal/jobs/new/pytorch-ddp-job')({
   validateSearch: publishValidateSearch,
@@ -164,16 +172,23 @@ su - \${NB_USER} -c 'your_command_2'
 
 const formSchema = z.object({
   jobName: jobNameSchema,
+  sysAdminEnabled: z.boolean().default(false),
   ps: taskSchema,
   worker: taskSchema,
+  tensorboardLogDir: z
+    .string()
+    .refine((value) => value === '' || value.startsWith('/'), t('tensorboard.jobForm.absolutePath'))
+    .optional(),
   envs: envsSchema,
   volumeMounts: volumeMountsSchema,
-  alertEnabled: z.boolean().default(true),
+  alertEnabled: z.boolean().default(false),
   nodeSelector: nodeSelectorSchema,
   forwards: forwardsSchema,
 })
 
 type FormSchema = z.infer<typeof formSchema>
+
+const agentFields = defineAgentFormFields<FormSchema>()(pytorchJobFormFields)
 
 const dataProcessor = (data: FormSchema) => {
   // 处理镜像字段兼容性
@@ -220,55 +235,45 @@ function RouteComponent() {
   const [envOpen, setEnvOpen] = useState<boolean>(false)
   const [otherOpen, setOtherOpen] = useState<boolean>(true)
   const router = useRouter()
-  const queryClient = useQueryClient()
   const user = useAtomValue(atomUserInfo)
   const { billingBlockDialogOpen, setBillingBlockDialogOpen, handleJobCreateError } =
     useJobCreateBillingBlockDialog()
 
-  const { mutate: createTask, isPending } = useMutation({
-    mutationFn: (values: FormSchema) =>
-      apiPytorchCreate({
-        name: values.jobName,
-        tasks: [
-          {
-            name: values.ps.taskName,
-            replicas: values.ps.replicas,
-            resource: convertToResourceList(values.ps.resource),
-            image: values.ps.image,
-            command: values.ps.command,
-            workingDir: values.ps.workingDir,
-            ports: values.ps.ports,
-          },
-          {
-            name: values.worker.taskName,
-            replicas: values.worker.replicas,
-            resource: convertToResourceList(values.worker.resource),
-            image: values.worker.image,
-            command: values.worker.command,
-            workingDir: values.worker.workingDir,
-            ports: values.worker.ports,
-          },
-        ],
-        volumeMounts: values.volumeMounts,
-        envs: values.envs,
-        alertEnabled: values.alertEnabled,
-        selectors: buildNodeSelectors(values.nodeSelector),
-        template: exportToJsonString(MetadataFormPytorch, values),
-        forwards: values.forwards,
-      }),
-    onSuccess: async (_, { jobName: taskname }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['job'] }),
-        queryClient.invalidateQueries({ queryKey: ['aitask', 'stats'] }),
-      ])
-      toast.success(`作业 ${taskname} 创建成功`)
-      router.history.back()
-    },
-    onError: (error) => {
-      if (handleJobCreateError(error)) {
-        return
-      }
-      showErrorToast(error)
+  const jobSubmission = useAgentJobSubmission({
+    handleJobCreateError,
+    afterCreate: () => router.history.back(),
+  })
+  const {
+    mutateAsync: createTask,
+    isPending,
+    status,
+    error,
+  } = useMutation({
+    ...jobSubmission.callbacks,
+    mutationFn: ({
+      values,
+      confirmation,
+    }: {
+      values: FormSchema
+      confirmation?: ConfirmJobSubmission
+    }) => {
+      const defaultLogDir = getDefaultTensorboardLogDir(`/home/${user?.name ?? ''}`)
+      const tensorboardLogDir = values.tensorboardLogDir?.trim() || defaultLogDir
+
+      return apiPytorchCreate(
+        {
+          name: values.jobName,
+          sysAdminEnabled: values.sysAdminEnabled,
+          tasks: [convertToTaskRequest(values.ps), convertToTaskRequest(values.worker)],
+          volumeMounts: values.volumeMounts,
+          envs: withTensorboardLogDirEnv(values.envs, tensorboardLogDir),
+          alertEnabled: values.alertEnabled,
+          selectors: buildNodeSelectors(values.nodeSelector),
+          template: exportToJsonString(MetadataFormPytorch, values),
+          forwards: values.forwards,
+        },
+        confirmation
+      )
     },
   })
 
@@ -277,6 +282,7 @@ function RouteComponent() {
     resolver: zodResolver(formSchema),
     defaultValues: {
       jobName: '',
+      sysAdminEnabled: false,
       ps: {
         taskName: 'master',
         replicas: 1,
@@ -304,8 +310,9 @@ function RouteComponent() {
           mountPath: `/home/${user?.name}`,
         },
       ],
+      tensorboardLogDir: '',
       envs: [],
-      alertEnabled: true,
+      alertEnabled: false,
       nodeSelector: {
         enable: false,
         mode: NodeSelectorMode.Include,
@@ -333,14 +340,38 @@ function RouteComponent() {
     control: form.control,
   })
 
+  const template = useTemplateLoader({
+    form,
+    searchParams,
+    metadata: MetadataFormPytorch,
+    dataProcessor,
+    onSuccess: (data) => {
+      if (data.envs.length > 0) setEnvOpen(true)
+      if (data.nodeSelector.enable || data.alertEnabled) setOtherOpen(true)
+    },
+  })
+
+  useAgentFormCapability({
+    capability: agentFormCapabilities.pytorchJob,
+    fields: agentFields,
+    form,
+    submission: { status, error },
+    submitAdapter: searchParams.fromJob
+      ? {
+          sourceJob: searchParams.fromJob,
+          loadId: template.requestId,
+          status: template.status,
+          isReady: template.isReady,
+          baseline: template.baseline,
+          retry: template.retry,
+          validate: (values) => validateJobSubmit(values),
+          submit: (values, confirmation) => onSubmit(values, confirmation),
+        }
+      : undefined,
+  })
+
   // 2. Define a submit handler.
-  const onSubmit = (values: FormSchema) => {
-    // Do something with the form values.
-    // ✅ This will be type-safe and validated.
-    if (isPending) {
-      toast.info('请勿重复提交')
-      return
-    }
+  const validateJobSubmit = (values: FormSchema) => {
     if (
       values.ps.resource.network.enabled !== values.worker.resource.network.enabled ||
       (values.ps.resource.network.enabled &&
@@ -354,9 +385,19 @@ function RouteComponent() {
         type: 'manual',
         message: 'RDMA 资源配置必须在所有角色中保持一致',
       })
+      return false
+    }
+    return true
+  }
+
+  const onSubmit = (values: FormSchema, confirmation?: ConfirmJobSubmission) => {
+    if (!template.isReady()) return
+    if (isPending) {
+      toast.info('请勿重复提交')
       return
     }
-    createTask(values)
+    if (!validateJobSubmit(values)) return
+    return jobSubmission.manageJobSubmission(() => createTask({ values, confirmation }))
   }
 
   const onInvalid = () => {
@@ -371,17 +412,29 @@ function RouteComponent() {
       />
       <Form {...form}>
         <form
-          onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+          onSubmit={form.handleSubmit((values) => {
+            void onSubmit(values)?.catch(() => undefined)
+          }, onInvalid)}
           className="grid flex-1 items-start gap-4 md:gap-x-6 lg:grid-cols-3"
         >
           <PageTitle
+            wrapActions
             title="Pytorch DDP 作业"
             description="创建基于 Pytorch 框架的分布式训练作业"
             className="lg:col-span-3"
             tipContent={`版本 ${MetadataFormPytorch.version}`}
           >
             <div className="items-centor flex w-full flex-wrap justify-start gap-2 sm:w-fit sm:flex-nowrap sm:justify-end sm:gap-3">
-              <FormImportButton
+              <AgentActionButton
+                context={{
+                  action: 'assist-form',
+                  title: 'PyTorch DDP 作业辅助填写',
+                  prompt: '说明分布式训练规模、镜像和启动命令，Agent 将生成可确认的表单修改建议。',
+                  route: agentFormCapabilities.pytorchJob.route,
+                  capabilityId: agentFormCapabilities.pytorchJob.id,
+                }}
+              />
+              <FormConfigMenu
                 metadata={MetadataFormPytorch}
                 form={form}
                 dataProcessor={dataProcessor}
@@ -394,13 +447,12 @@ function RouteComponent() {
                   }
                 }}
               />
-              <FormExportButton metadata={MetadataFormPytorch} form={form} />
               <PublishConfigForm
                 config={MetadataFormPytorch}
                 configform={form}
                 fromTemplate={searchParams.fromTemplate}
               />
-              <JobSubmitButton isLoading={isPending} />
+              <JobSubmitButton isLoading={isPending} disabled={template.status !== 'ready'} />
             </div>
           </PageTitle>
 
@@ -426,6 +478,24 @@ function RouteComponent() {
                       <FormMessage />
                     </FormItem>
                   )}
+                />
+                <FormField
+                  control={form.control}
+                  name="tensorboardLogDir"
+                  render={({ field }) => {
+                    const defaultPath = getDefaultTensorboardLogDir(
+                      `/home/${user?.name ?? '<user>'}`,
+                      '<unique-job-name>'
+                    )
+
+                    return (
+                      <TensorboardLogDirFormField
+                        defaultPath={defaultPath}
+                        descriptionKey="tensorboard.ddpJob.logDirDescription"
+                        inputProps={{ ...field, value: field.value ?? '' }}
+                      />
+                    )
+                  }}
                 />
               </CardContent>
             </Card>
@@ -469,7 +539,11 @@ function RouteComponent() {
                     vgpuEnabled: 'ps.resource.vgpu.enabled',
                     vgpuModels: 'ps.resource.vgpu.models',
                   }}
-                />
+                >
+                  <p className="text-muted-foreground text-sm">
+                    {t(jobFormGuidance.cpu.usageGuide)}
+                  </p>
+                </ResourceFormFields>
                 <ImageFormField form={form} name="ps.image" />
                 <FormField
                   control={form.control}
@@ -481,8 +555,7 @@ function RouteComponent() {
                         <Textarea {...field} className="h-24 font-mono" />
                       </FormControl>
                       <FormDescription>
-                        如果设置，将覆盖镜像的启动命令，可通过 <span className="font-mono">;</span>{' '}
-                        拆分多行命令
+                        {t(jobFormGuidance.parallelCommand.usageGuide)}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -497,10 +570,7 @@ function RouteComponent() {
                       <FormControl>
                         <Input {...field} className="font-mono" />
                       </FormControl>
-                      <FormDescription>
-                        用户文件夹位于 <span className="font-mono">/home/{user?.name}</span>
-                        ，重启后数据不会丢失
-                      </FormDescription>
+                      <FormDescription>{t(jobFormGuidance.workingDir.usageGuide)}</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -616,8 +686,7 @@ function RouteComponent() {
                         <Textarea {...field} className="h-24 font-mono" />
                       </FormControl>
                       <FormDescription>
-                        如果设置，将覆盖镜像的启动命令，可通过 <span className="font-mono">;</span>{' '}
-                        拆分多行命令
+                        {t(jobFormGuidance.parallelCommand.usageGuide)}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -632,10 +701,7 @@ function RouteComponent() {
                       <FormControl>
                         <Input {...field} className="font-mono" />
                       </FormControl>
-                      <FormDescription>
-                        用户文件夹位于 <span className="font-mono">/home/{user?.name}</span>
-                        ，重启后数据不会丢失
-                      </FormDescription>
+                      <FormDescription>{t(jobFormGuidance.workingDir.usageGuide)}</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -695,31 +761,14 @@ function RouteComponent() {
               </CardContent>
             </Card>
 
-            <TemplateInfo
-              form={form}
-              metadata={MetadataFormPytorch}
-              searchParams={searchParams}
-              uiStateUpdaters={[
-                {
-                  condition: (data) => data.envs.length > 0,
-                  setter: setEnvOpen,
-                  value: true,
-                },
-                {
-                  condition: (data) => data.nodeSelector.enable || data.alertEnabled,
-                  setter: setOtherOpen,
-                  value: true,
-                },
-              ]}
-              dataProcessor={dataProcessor}
-              defaultMarkdown={markdown}
-            />
+            <TemplateInfo template={template} defaultMarkdown={markdown} />
           </div>
 
           <div className="flex flex-col gap-4 md:gap-6">
             <VolumeMountsCard form={form} />
             <EnvFormCard form={form} open={envOpen} setOpen={setEnvOpen} />
             <OtherOptionsFormCard
+              sysAdminEnabledPath="sysAdminEnabled"
               form={form}
               alertEnabledPath="alertEnabled"
               nodeSelectorEnablePath="nodeSelector.enable"

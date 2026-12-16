@@ -16,11 +16,34 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	scheduling "volcano.sh/apis/pkg/apis/scheduling/v1beta1"
 
 	"github.com/raids-lab/crater/pkg/config"
 )
 
 type CraterJobType string
+
+// IngressOptions contains optional settings applied to a prefixed Ingress.
+type IngressOptions struct {
+	Annotations map[string]string
+}
+
+func ingressAnnotations(portName string, options []IngressOptions) map[string]string {
+	annotations := map[string]string{
+		"nginx.ingress.kubernetes.io/ssl-redirect":          "true",
+		"nginx.ingress.kubernetes.io/proxy-body-size":       "20480m",
+		"nginx.ingress.kubernetes.io/proxy-connect-timeout": "300",
+		"nginx.ingress.kubernetes.io/proxy-send-timeout":    "300",
+		"nginx.ingress.kubernetes.io/proxy-read-timeout":    "300",
+		AnnotationKeyPortName:                               portName,
+	}
+	if len(options) > 0 {
+		for key, value := range options[0].Annotations {
+			annotations[key] = value
+		}
+	}
+	return annotations
+}
 
 const (
 	CraterJobTypeTensorflow CraterJobType = "tensorflow"
@@ -64,6 +87,7 @@ type ServiceManagerInterface interface {
 		port *v1.ServicePort,
 		host string,
 		prefix string,
+		options ...IngressOptions,
 	) (ingressPath string, err error)
 
 	// CreateIngress 创建一个 ClusterIP 类型的 Service，并创建 Ingress
@@ -250,6 +274,26 @@ func (s *serviceManagerImpl) CreateNodePort(
 	return "", nodePort, fmt.Errorf("no suitable host IP found for node %s", nodeName)
 }
 
+// NodePortOwner prefers the PodGroup: volcano deletes it when the job ends, while the job object outlives its TTL.
+func NodePortOwner(
+	ctx context.Context, reader client.Reader, pod *v1.Pod, fallback *metav1.OwnerReference,
+) (metav1.OwnerReference, error) {
+	name := pod.Annotations[scheduling.KubeGroupNameAnnotationKey]
+	if name == "" {
+		return *fallback, nil
+	}
+	var group scheduling.PodGroup
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, &group); err != nil {
+		return metav1.OwnerReference{}, err
+	}
+	return metav1.OwnerReference{
+		APIVersion: scheduling.SchemeGroupVersion.String(),
+		Kind:       "PodGroup",
+		Name:       group.Name,
+		UID:        group.UID,
+	}, nil
+}
+
 // CreateIngressWithPrefix 实现
 func (s *serviceManagerImpl) CreateIngressWithPrefix(
 	ctx context.Context,
@@ -258,6 +302,7 @@ func (s *serviceManagerImpl) CreateIngressWithPrefix(
 	port *v1.ServicePort,
 	host string,
 	prefix string,
+	options ...IngressOptions,
 ) (ingressPath string, err error) {
 	if port == nil {
 		return "", fmt.Errorf("port and ownerRef cannot be nil")
@@ -298,14 +343,7 @@ func (s *serviceManagerImpl) CreateIngressWithPrefix(
 			Namespace:       namespace,
 			OwnerReferences: ownerReferences,
 			Labels:          labels,
-			Annotations: map[string]string{
-				"nginx.ingress.kubernetes.io/ssl-redirect":          "true",
-				"nginx.ingress.kubernetes.io/proxy-body-size":       "20480m",
-				"nginx.ingress.kubernetes.io/proxy-connect-timeout": "300",
-				"nginx.ingress.kubernetes.io/proxy-send-timeout":    "300",
-				"nginx.ingress.kubernetes.io/proxy-read-timeout":    "300",
-				AnnotationKeyPortName:                               port.Name,
-			},
+			Annotations:     ingressAnnotations(port.Name, options),
 		},
 		Spec: networkingv1.IngressSpec{
 			IngressClassName: ptr.To("nginx"),

@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
 import { getDefaultStore } from 'jotai'
 import { Event as KubernetesEvent } from 'kubernetes-types/core/v1'
 
@@ -22,7 +24,14 @@ import {
   buildRemoteSearchParams,
 } from '@/components/query-table/remote-state'
 
-import { apiV1Delete, apiV1Get, apiV1Post, apiV1Put } from '@/services/client'
+import {
+  apiClient,
+  apiRequest,
+  apiV1Delete,
+  apiV1Get,
+  apiV1Post,
+  apiV1Put,
+} from '@/services/client'
 
 import { V1ResourceList } from '@/utils/resource'
 import { globalJobUrl } from '@/utils/store'
@@ -45,9 +54,13 @@ export enum JobType {
   OpenMPI = 'openmpi',
 }
 
-export enum ScheduleType {
-  Backfill = 0,
-  Normal = 1,
+export type JobClientType = 'cli' | 'web' | 'unknown'
+
+export interface JobClientInfo {
+  type?: JobClientType
+  version?: string
+  os?: string
+  browser?: string
 }
 
 export const isInteracitveJob = (jobType: JobType) => {
@@ -64,9 +77,11 @@ export interface IJobInfo {
   owner: string
   userInfo: IUserInfo
   jobType: JobType
-  scheduleType: ScheduleType
+  clientInfo?: JobClientInfo | null
   queue: string
+  accountName: string
   status: JobPhase
+  podGroupPhase?: PodGroupPhase
   createdAt: string
   startedAt: string
   completedAt: string
@@ -74,7 +89,7 @@ export interface IJobInfo {
   resources?: Record<string, string>
   locked: boolean
   permanentLocked: boolean
-  lockedTimestamp?: string
+  lockedTimestamp?: string | null
   billedPointsTotal: number
 }
 
@@ -129,6 +144,12 @@ export const apiGetUserJobFacets = (
     signal,
   })
 
+export const apiJobSelfList = (params: RemoteTableParams, signal?: AbortSignal) =>
+  apiV1Get<IResponse<IPage<IJobInfo>>>(JOB_URL, {
+    searchParams: buildRemoteSearchParams(toJobProtocol(params)),
+    signal,
+  })
+
 export const apiJobAllList = (params: RemoteTableParams, signal?: AbortSignal) =>
   apiV1Get<IResponse<IPage<IJobInfo>>>(`${JOB_URL}/all`, {
     searchParams: buildRemoteSearchParams(toJobProtocol(params)),
@@ -140,6 +161,15 @@ export const apiJobAllFacets = (params: RemoteTableParams, signal?: AbortSignal)
     searchParams: buildFacetSearchParams(toJobProtocol(params)),
     signal,
   })
+
+interface ActiveJobCounts {
+  running: number
+  waiting: number
+  activeUsers: number
+}
+
+export const apiJobActiveCounts = (signal?: AbortSignal) =>
+  apiV1Get<IResponse<ActiveJobCounts>>('vcjobs/all/active-counts', { signal })
 
 export enum JobPhase {
   Prequeue = 'Prequeue',
@@ -159,6 +189,29 @@ export enum JobPhase {
   Init = '',
 }
 
+// Raw volcano PodGroup phase written by the backend; splits Pending into queued and starting.
+export enum PodGroupPhase {
+  Pending = 'Pending',
+  Inqueue = 'Inqueue',
+  Running = 'Running',
+  Unknown = 'Unknown',
+  Completed = 'Completed',
+}
+
+// UI stages use the phase query parameter, never the original status parameter.
+export enum JobDisplayPhase {
+  Inqueue = 'Inqueue',
+  Starting = 'Starting',
+}
+
+export type JobDisplayPhaseValue = JobPhase | JobDisplayPhase
+
+// Init is a wire encoding only: the persisted job state remains empty.
+export function encodeJobFilterPhase(phase: JobDisplayPhaseValue): string {
+  if (phase === JobPhase.Init) return 'Init'
+  return phase === JobPhase.Prequeue ? JobPhase.Pending : phase
+}
+
 export enum JobStatus {
   NotStarted = 'NotStarted',
   Running = 'Running',
@@ -169,8 +222,19 @@ export enum JobStatus {
 
 export const getDisplayJobPhase = (phase: JobPhase): JobPhase => phase
 
-export const getUnifiedJobPhase = (phase: JobPhase): JobPhase =>
-  phase === JobPhase.Prequeue ? JobPhase.Pending : phase
+// Volcano keeps status Pending after admission; the PodGroup phase tells queued from starting.
+export const getJobDisplayPhase = (
+  status: JobPhase,
+  podGroupPhase?: PodGroupPhase
+): JobDisplayPhaseValue => {
+  const waiting = status === JobPhase.Pending || status === JobPhase.Init
+  if (!waiting || !podGroupPhase || podGroupPhase === PodGroupPhase.Pending) {
+    return status
+  }
+  return podGroupPhase === PodGroupPhase.Running || podGroupPhase === PodGroupPhase.Completed
+    ? JobDisplayPhase.Starting
+    : JobDisplayPhase.Inqueue
+}
 
 export const getJobStateType = (phase: JobPhase): JobStatus => {
   // NotStarted is a coarse lifecycle bucket; queued and waiting still need separate UI copy.
@@ -210,6 +274,11 @@ export const getJobStateType = (phase: JobPhase): JobStatus => {
   }
 
   return JobStatus.Unknown
+}
+
+export const canManageJobLock = (phase: JobPhase): boolean => {
+  const status = getJobStateType(phase)
+  return status === JobStatus.Running || status === JobStatus.NotStarted
 }
 
 export const apiJobBatchList = (params: RemoteTableParams, signal?: AbortSignal) =>
@@ -253,13 +322,26 @@ function withJobTypes(params: RemoteTableParams, allowed: JobType[]): RemoteTabl
 }
 
 export function toJobProtocol(params: RemoteTableParams): RemoteTableParams {
-  const { jobType, scheduleType, ...filters } = params.filters
+  const { jobType, status, ...filters } = params.filters
+  const sort = params.sort
+    ?.split(',')
+    .map((field) => (field === 'status' ? 'phase' : field === '-status' ? '-phase' : field))
+    .join(',')
   return {
     ...params,
+    ...(sort ? { sort } : {}),
     filters: {
       ...filters,
       ...(jobType ? { job_type: jobType } : {}),
-      ...(scheduleType ? { schedule_type: scheduleType } : {}),
+      ...(status
+        ? {
+            phase: [
+              ...new Set(
+                status.map((value) => encodeJobFilterPhase(value as JobDisplayPhaseValue))
+              ),
+            ],
+          }
+        : {}),
     },
   }
 }
@@ -390,10 +472,11 @@ export interface IJupyterDetail {
   userInfo: IUserInfo
   jobName: string
   jobType: JobType
-  scheduleType: ScheduleType
+  clientInfo?: JobClientInfo | null
   retry: string
   queue: string
   status: JobPhase
+  podGroupPhase?: PodGroupPhase
   resources?: Record<string, string>
   profileData?: ProfileData
   scheduleData?: ScheduleData
@@ -402,6 +485,9 @@ export interface IJupyterDetail {
   createdAt: string
   startedAt: string
   completedAt: string
+  locked: boolean
+  permanentLocked: boolean
+  lockedTimestamp?: string | null
 }
 
 export interface ISSHPortDetail {
@@ -464,9 +550,9 @@ export interface IJupyterCreate {
   selectors?: NodeSelectorRequirement[]
   template: string
   alertEnabled: boolean
+  sysAdminEnabled?: boolean
   cpuPinningEnabled?: boolean
   forwards: Forward[]
-  scheduleType?: ScheduleType
 }
 
 export interface ITrainingCreate extends IJupyterCreate {
@@ -487,6 +573,7 @@ export interface ISparseCreate extends ITrainingCreate {
 }
 
 export interface ITensorflowCreate {
+  sysAdminEnabled?: boolean
   name: string
   tasks: {
     name: string
@@ -508,23 +595,55 @@ export interface ITensorflowCreate {
   forwards: Forward[]
 }
 
-export const apiJupyterCreate = (task: IJupyterCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/jupyter`, task)
+export interface IJobCreateResult {
+  metadata: { name: string; creationTimestamp?: string }
+}
 
-export const apiWebIDECreate = (task: IJupyterCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/webide`, task)
+export interface JobSubmissionRef {
+  conversationId: string
+  messageId: string
+  toolCallId: string
+  revision: string
+}
 
-export const apiTrainingCreate = (task: ITrainingCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/training`, task)
+export type ConfirmJobSubmission = (requestDigest: string) => Promise<JobSubmissionRef>
+
+const createJob = async (
+  route: string,
+  task: IJupyterCreate | ITensorflowCreate,
+  confirm?: ConfirmJobSubmission
+) => {
+  const url = `${JOB_URL}/${route}`
+  if (!confirm) return apiV1Post<IResponse<IJobCreateResult>>(url, task)
+
+  const body = JSON.stringify(task)
+  const reference = await confirm(bytesToHex(sha256(body)))
+  return apiV1Post<IResponse<IJobCreateResult>>(url, undefined, {
+    body,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Crater-Job-Submission': JSON.stringify(reference),
+    },
+  })
+}
+
+export const apiJupyterCreate = (task: IJupyterCreate, confirmation?: ConfirmJobSubmission) =>
+  createJob('jupyter', task, confirmation)
+
+export const apiWebIDECreate = (task: IJupyterCreate, confirmation?: ConfirmJobSubmission) =>
+  createJob('webide', task, confirmation)
+
+export const apiTrainingCreate = (task: ITrainingCreate, confirmation?: ConfirmJobSubmission) =>
+  createJob('training', task, confirmation)
 
 export const apiSparseCreate = (task: ISparseCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/training`, task)
+  apiV1Post<IResponse<IJobCreateResult>>(`${JOB_URL}/training`, task)
 
-export const apiTensorflowCreate = (task: ITensorflowCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/tensorflow`, task)
+export const apiTensorflowCreate = (task: ITensorflowCreate, confirmation?: ConfirmJobSubmission) =>
+  createJob('tensorflow', task, confirmation)
 
-export const apiPytorchCreate = (task: ITensorflowCreate) =>
-  apiV1Post<IResponse<string>>(`${JOB_URL}/pytorch`, task)
+export const apiPytorchCreate = (task: ITensorflowCreate, confirmation?: ConfirmJobSubmission) =>
+  createJob('pytorch', task, confirmation)
 
 export const apiJobDelete = (jobName: string) =>
   apiV1Delete<IResponse<string>>(`${JOB_URL}/${jobName}`)
@@ -540,7 +659,14 @@ export const apiJobUnlock = (jobName: string) =>
     name: jobName,
   })
 
-export const apiJobLock = (params: object) =>
+export interface JobLockDuration {
+  isPermanent: boolean
+  days: number
+  hours: number
+  minutes: number
+}
+
+export const apiJobLock = (params: JobLockDuration & { name: string }) =>
   apiV1Put<IResponse<string>>('admin/operations/add/locktime', params)
 
 export const apiJobGetDetail = (jobName: string) =>
@@ -603,6 +729,7 @@ export interface CronJobConfig {
   spec: string
   config: object
   status: CronJobConfigStatusType
+  executing?: boolean
   entry_id: number
 }
 
@@ -617,80 +744,60 @@ export const apiJobScheduleAdmin = () =>
 export const apiJobScheduleChangeAdmin = (schedule: object) =>
   apiV1Put<IResponse<string>>('admin/operations/cronjob', schedule)
 
-// 作业清理
-export interface WaitingJobCancelReq {
-  waitMinutes: number
+export const CRONJOB_RECORD_STATUSES = [
+  'success',
+  'running',
+  'partial_failure',
+  'failed',
+  'canceled',
+  'unknown',
+] as const
+
+export interface CleanupIssue {
+  job?: string
+  stage: string
+  reason: string
 }
 
-export interface CleanLongTimeReq {
-  batchDays?: number
-  interactiveDays?: number
+export interface CleanupActions {
+  reminded?: string[] | null
+  deleted?: string[] | null
+  skipped?: CleanupIssue[]
+  failed?: CleanupIssue[]
 }
 
-export interface CleanLowGPUUsageReq {
-  timeRange: number
-  waitTime?: number
-  util?: number
+export interface CleanupExecution extends CleanupActions {
+  executionId: number
+  status: (typeof CRONJOB_RECORD_STATUSES)[number]
+  message?: string
 }
 
-export interface CleanupResult {
-  reminded: string[]
-  deleted: string[]
-}
-
-export const apiAdminWaitingJupyterJobCancel = (param: WaitingJobCancelReq) => {
-  return apiV1Post<IResponse<CleanupResult>>('admin/operations/clean/clean-waiting-jupyter-job', {
-    waitMinitues: param.waitMinutes,
-    jobTypes: [JobType.Jupyter],
-  })
-}
-
-export const apiAdminWaitingCustomJobCancel = (param: WaitingJobCancelReq) => {
-  return apiV1Post<IResponse<CleanupResult>>('admin/operations/clean/clean-waiting-custom-job', {
-    waitMinitues: param.waitMinutes,
-    jobTypes: [JobType.Custom],
-  })
-}
-
-export const apiAdminLongTimeRunningJobsCleanup = (param: CleanLongTimeReq) => {
-  return apiV1Post<IResponse<CleanupResult>>('admin/operations/clean/clean-long-running-job', {
-    batchDays: param.batchDays,
-    interactiveDays: param.interactiveDays,
-  })
-}
-
-export const apiAdminLowGPUUsageJobsCleanup = (param: CleanLowGPUUsageReq) => {
-  return apiV1Post<IResponse<CleanupResult>>('admin/operations/clean/clean-low-gpu-usage-job', {
-    timeRange: param.timeRange,
-    waitTime: param.waitTime,
-    util: param.util,
-  })
-}
+export const apiAdminRunCleanupPolicy = (name: string) =>
+  apiRequest(
+    () =>
+      apiClient
+        .post(`v1/admin/operations/cronjob/${encodeURIComponent(name)}/run`, { timeout: 150_000 })
+        .json<IResponse<CleanupExecution>>(),
+    undefined,
+    'caller'
+  )
 
 // Cronjob 执行记录
 export interface CronJobRecord {
-  id: number
+  ID: number
   createdAt: string
   updatedAt: string
   name: string
   executeTime: string
   status: string
   message: string
-  jobData?: {
-    reminded?: string[]
-    deleted?: string[]
+  jobData?: CleanupActions & {
+    trigger?: 'manual' | 'scheduled' | 'ad_hoc'
+    operator?: { userId: number; username: string }
+    parameters?: object
+    paused?: boolean
+    finishedAt?: string
   }
-}
-
-export interface CronJobRecordListReq {
-  name?: string[]
-  startTime?: string
-  endTime?: string
-  status?: string
-}
-
-export interface CronJobRecordListResp {
-  records: CronJobRecord[]
 }
 
 export const apiAdminCronJobNameList = () =>
@@ -701,8 +808,21 @@ export const apiAdminCronJobRecordTimeRange = () =>
     'admin/operations/cronjob/record/time'
   )
 
-export const apiAdminCronJobRecordList = (param: CronJobRecordListReq) =>
-  apiV1Post<IResponse<CronJobRecordListResp>>('admin/operations/cronjob/record/list', param)
+export const apiAdminCronJobRecordPage = (
+  params: RemoteTableParams,
+  options: { startTime?: string; endTime?: string; scopeNames?: string[] },
+  signal?: AbortSignal
+) => {
+  const searchParams = buildRemoteSearchParams(params)
+  if (options.startTime) searchParams.set('start_time', options.startTime)
+  if (options.endTime) searchParams.set('end_time', options.endTime)
+  for (const name of options.scopeNames ?? []) searchParams.append('scope_name', name)
+
+  return apiV1Get<IResponse<IPage<CronJobRecord>>>('admin/operations/cronjob/record/list', {
+    searchParams,
+    signal,
+  })
+}
 
 export interface DeleteCronJobRecordsReq {
   id?: number[]
@@ -721,7 +841,11 @@ export interface GetCronjobConfigStatusReq {
 export interface GetCronjobConfigStatusRespItem {
   name: string
   status: CronJobConfigStatusType
+  executing?: boolean
   entry_id: number
+  scheduled?: boolean
+  next_run?: string
+  timezone: string
 }
 
 export type GetCronjobConfigStatusResp = Record<string, GetCronjobConfigStatusRespItem>

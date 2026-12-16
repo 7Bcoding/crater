@@ -1,44 +1,46 @@
 package middleware
 
 import (
-	"net/http"
-	"strings"
+	"context"
+	"errors"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/raids-lab/crater/dao/model"
 	"github.com/raids-lab/crater/dao/query"
+	"github.com/raids-lab/crater/internal/bizerr"
+	"github.com/raids-lab/crater/internal/resputil"
 	"github.com/raids-lab/crater/internal/service"
 	"github.com/raids-lab/crater/internal/util"
-
-	"github.com/gin-gonic/gin"
-
-	"github.com/raids-lab/crater/internal/resputil"
 )
 
 func AuthProtected(userBanService *service.UserBanService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var authToken string
-		// if request type is websocket, read token from string
-		if c.Request.Header.Get("Upgrade") == "websocket" {
-			authToken = c.Query("token")
-		} else {
-			authHeader := c.Request.Header.Get("Authorization")
-			t := strings.Split(authHeader, " ")
-			if len(t) < 2 || t[0] != "Bearer" {
-				resputil.HTTPError(c, http.StatusUnauthorized, "Invalid token", resputil.TokenInvalid)
-				c.Abort()
-				return
-			}
-			authToken = t[1]
+		authToken, err := protectedRequestToken(c)
+		if err != nil {
+			resputil.HandleError(c, bizerr.Auth.TokenInvalid.New("Invalid token"))
+			c.Abort()
+			return
 		}
 		token, err := util.GetTokenMgr().CheckToken(authToken)
 		if err != nil {
-			resputil.HTTPError(c, http.StatusUnauthorized, err.Error(), resputil.TokenExpired)
+			resputil.HandleError(c, util.TokenValidationError(err))
+			c.Abort()
+			return
+		}
+
+		// Reload status and permissions for every request, including reads.
+		ctx := c.Request.Context()
+		user, err := util.LoadPlatformUser(ctx, query.Q, token.UserID)
+		if err != nil {
+			resputil.HandleError(c, err)
 			c.Abort()
 			return
 		}
 		if userBanService != nil {
 			if err := userBanService.RequireCapability(
-				c.Request.Context(),
+				ctx,
 				token.UserID,
 				service.UserBanCapabilityPlatformAccess,
 			); err != nil {
@@ -47,44 +49,16 @@ func AuthProtected(userBanService *service.UserBanService) gin.HandlerFunc {
 				return
 			}
 		}
-
-		// If query method is not GET (e.g. POST, PUT, DELETE), validate permissions from database
-		if c.Request.Method != "GET" {
-			u := query.User
-
-			// Check platform role
-			user, err := u.WithContext(c).Where(u.ID.Eq(token.UserID)).First()
-			if err != nil {
-				resputil.HTTPError(c, http.StatusUnauthorized, "User not found", resputil.TokenInvalid)
+		token.RolePlatform = user.Role
+		token.Username = user.Name
+		if c.Request.URL.Path != "/api/v1/auth/switch" {
+			if err := refreshProjectPermissions(ctx, user, &token); err != nil {
+				resputil.HandleError(c, err)
 				c.Abort()
 				return
-			}
-			if user.Role != token.RolePlatform {
-				resputil.HTTPError(c, http.StatusUnauthorized, "Platform token not match", resputil.TokenInvalid)
-				c.Abort()
-				return
-			}
-
-			// Skip account-level permission check for /api/v1/auth/switch endpoint
-			// This endpoint is used to refresh tokens when permissions change, so it should be allowed
-			// even if the current token's account permissions are outdated
-			if c.Request.URL.Path != "/api/v1/auth/switch" {
-				uq := query.UserAccount
-				userQueue, err := uq.WithContext(c).Where(uq.UserID.Eq(user.ID), uq.AccountID.Eq(token.AccountID)).First()
-				if err != nil {
-					resputil.HTTPError(c, http.StatusUnauthorized, "UserQueue not found", resputil.TokenInvalid)
-					c.Abort()
-					return
-				}
-				if userQueue.Role != token.RoleAccount || userQueue.AccessMode != token.AccountAccessMode {
-					resputil.HTTPError(c, http.StatusUnauthorized, "Queue role not match", resputil.TokenInvalid)
-					c.Abort()
-					return
-				}
 			}
 		}
 
-		// If request method is GET, use the user info from token.
 		util.SetJWTContext(c, token)
 		c.Next()
 	}
@@ -94,10 +68,42 @@ func AuthAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := util.GetToken(c)
 		if token.RolePlatform != model.RoleAdmin {
-			resputil.HTTPError(c, http.StatusUnauthorized, "Not Admin", resputil.TokenInvalid)
+			resputil.HandleError(c, bizerr.Forbidden.PermissionDenied.New("Administrator permission is required."))
 			c.Abort()
 			return
 		}
 		c.Next()
 	}
+}
+
+func refreshProjectPermissions(ctx context.Context, user *model.User, token *util.JWTMessage) error {
+	uq := query.UserAccount
+	association, err := uq.WithContext(ctx).Where(uq.UserID.Eq(user.ID), uq.AccountID.Eq(token.AccountID)).First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = bizerr.Forbidden.NoProjectAccess.Wrap(err, "Project access is unavailable. Contact the platform administrator.")
+	} else if err != nil {
+		err = bizerr.Internal.DatabaseError.Wrap(err, "Project lookup is unavailable. Retry later.")
+	} else if association.AccessMode == model.AccessModeNA {
+		err = bizerr.Forbidden.NoProjectAccess.New("Project access is disabled. Contact the platform administrator.")
+	}
+	if err != nil {
+		return err
+	}
+	q := query.Account
+	project, err := q.WithContext(ctx).Where(q.ID.Eq(token.AccountID)).First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = bizerr.Forbidden.NoProjectAccess.Wrap(err, "Project no longer exists. Contact the platform administrator.")
+	} else if err != nil {
+		err = bizerr.Internal.DatabaseError.Wrap(err, "Project lookup is unavailable. Retry later.")
+	}
+	if err != nil {
+		return err
+	}
+	token.AccountName = project.Name
+	token.RoleAccount, token.AccountAccessMode = association.Role, association.AccessMode
+	token.PublicAccessMode, err = util.LoadPublicAccessMode(ctx, query.Q, user.ID)
+	if err != nil {
+		return bizerr.Internal.DatabaseError.Wrap(err, "Public permissions could not be loaded. Retry later.")
+	}
+	return nil
 }

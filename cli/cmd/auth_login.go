@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -148,17 +149,20 @@ func runAuthLogin(cmd *cobra.Command, _ []string) error {
 		Role:        roleToStr(loginResp.Context.RolePlatform),
 	}
 
-	if err := session.SaveLogin(newAuth, loginResp.AccessToken); err != nil {
+	if strings.TrimSpace(loginResp.AccessToken) == "" {
+		return cliErrFromAPI(&api.RequestError{HTTPStatus: http.StatusOK, Msg: "platform returned no access token"})
+	}
+	if err := session.SaveLogin(newAuth, loginResp.AccessToken, loginResp.RefreshToken); err != nil {
 		return &clierror.Error{
 			Category: errorcodes.CategorySystem,
-			Code:     errorcodes.ErrSecureStorageError,
-			Message:  err.Error(),
+			Code:     errorcodes.ErrConfigWriteFailed,
+			Message:  i18n.T("err_config_write", err.Error()),
 		}
 	}
 
 	if outputJSON {
 		return output.WriteSuccessJSON(os.Stdout, output.SuccessEnvelope(map[string]interface{}{
-			"user": newAuth,
+			"user": session.PublicAuthInfo(newAuth),
 		}))
 	}
 	fmt.Printf("%s\n", i18n.T("login_success", in.platformURL, in.username, in.mode, roleForAuthInfo(newAuth.Role)))

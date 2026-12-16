@@ -1,7 +1,7 @@
 ---
 name: crater-cli-job
-version: 0.3.0
-description: "Use Crater CLI job commands to list, inspect, view logs, create, stop, and snapshot jobs."
+version: 0.6.2
+description: "Use Crater CLI to inspect jobs, diagnose scheduling waits in the active account, create, connect to, execute commands in, stop, and snapshot jobs."
 metadata:
   requires:
     bins: ["crater"]
@@ -10,17 +10,22 @@ metadata:
 
 # Crater CLI Job
 
-Use this skill when the user asks to operate Crater jobs from the CLI: list jobs, inspect details, view pods/logs/events/YAML/templates, get Jupyter/WebIDE access, open SSH, create jobs, stop/delete jobs, or snapshot jobs.
+Use this skill when the user asks to operate Crater jobs or diagnose scheduling waits in the active account from the CLI. Use the `crater-cli-admin-job` skill for platform-wide or administrator account investigations.
 
 **CRITICAL — Before doing anything else, MUST read `crater-cli-shared` (possible path: [`../crater-cli-shared/SKILL.md`](../crater-cli-shared/SKILL.md)) for global options, non-interactive use, errors, confirmation, and secret handling.**
 
 ## Command Map
 
 - List jobs: `crater job ls [--search TEXT] [--page N] [--page-size N] [--all-pages]`
+- Read the active account queue: `crater job queue --json --no-interactive`
+- Read the signed-in user's queued jobs in that account: `crater job queue --mine --json --no-interactive`
 - Detail surfaces: `crater job get|events|yaml|template <jobName>`
 - Pod list: `crater job pods <jobName> [--status STATUS] [--search TEXT] [--page N] [--page-size N] [--all-pages]`
 - Logs: `crater job logs <jobName> [--pod POD | --all-pods] [-c CONTAINER | --all-containers]`
 - Access helpers: `crater job token <jobName>`, `crater job secret <jobName>`, `crater job ssh <jobName>`
+- Connect directly: `crater job ssh <jobName> --connect [--user USER] [--identity-file FILE]`
+- Open a user shell: `crater job exec <jobName>`
+- Execute argv: `crater job exec <jobName> [--pod POD] [-c CONTAINER] [--json] [--env-mode user|container] -- COMMAND [ARG...]`
 - Lifecycle helpers: `crater job snapshot <jobName>`, `crater job alert <jobName>`, `crater job delete <jobName>`
 - Create interactive jobs: `crater job create jupyter|webide ...`
 - Create custom jobs: `crater job create custom ...`
@@ -38,12 +43,37 @@ For create commands, validate resource values before calling the platform. CPU, 
 
 For Jupyter/WebIDE access commands, the returned token or password is sensitive. Prefer JSON only when the next tool needs structured fields, and avoid echoing secrets into logs or issue bodies.
 
+For connection and execution workflows, read [references/crater-cli-job-execution.md](references/crater-cli-job-execution.md). Execute only commands authorized by the user; container commands can modify files and processes. `exec` works independently of CPU architecture and accelerator vendor. Use `uname -m` or other image-provided tools for general diagnostics; use vendor-specific tools only when relevant to the actual hardware.
+
+## Job Status
+
+`crater job ls --status` accepts `Prequeue`, `Pending`, `Running`, `Restarting`, `Completing`, `Completed`, `Aborting`, `Aborted`, `Terminating`, `Terminated`, `Failed`, `Deleted`, `Freed` and `Cancelled`. `crater job pods --status` filters pods instead and takes `Pending | Running | Succeeded | Failed | Unknown`.
+
+- `Pending`: the job is waiting to run. Check the optional `podGroupPhase` in the job details for admission or placement context. Use job status values for `job ls --status` and Pod phases for `job pods --status`.
+- `Running`: the job's pods are running. `Completed` and `Failed` are the final results; `Aborted` and `Terminated` mean volcano stopped the job by policy or on request. `Restarting`, `Completing`, `Aborting` and `Terminating` are the transitions into those states.
+- `Deleted`: stopped by the user; resources are released and the record is kept. `Freed`: released automatically after long idle resource usage.
+- `Prequeue`: only jobs submitted before the scheduler extender upgrade that are still being handed to the cluster; new jobs never enter it. `Cancelled`: accepted by the filter for historical records; the current backend does not produce it.
+
+## Queue Snapshots
+
+Read `data.queue.jobs` from stdout. A row's `phase` describes scheduling: `Init` when a job status has yet to be recorded, `Pending` while waiting for admission (including legacy prequeue records), and `Inqueue` after admission while waiting for placement. Keep this separate from `data.job.status`, the optional `data.job.podGroupPhase`, and each Pod's phase.
+
+- `observedAt` is the server's snapshot time. `createdAt` is the job's creation time. When both are usable, report the age at observation as `observedAt - createdAt` with a floor of zero. With a missing or zero creation time, leave the age unknown.
+- Treat `reason` as an optional scheduling observation. Keep unfamiliar reason codes verbatim. `reasonsAvailable=false` means the reason lookup is incomplete and may have returned some reasons. Even when it is true, an omitted reason leaves the cause unknown.
+- An empty `jobs` array means no queued jobs matched the active account and user filter at that time. Cluster capacity needs separate evidence. Queue order and job age do not predict admission or start time.
+
 ## Common Workflows
 
-List running GPU jobs for a user:
+List running or pending PyTorch/TensorFlow jobs for a user:
 
 ```bash
-crater job ls --user alice --status Running --page-size 15 --json --no-interactive
+crater job ls \
+  --user alice \
+  --search experiment \
+  --status Running,Pending \
+  --type pytorch,tensorflow \
+  --all-pages \
+  --json --no-interactive
 ```
 
 Inspect a job:
@@ -53,6 +83,16 @@ crater job get jpt-alice-abcde --json --no-interactive
 crater job pods jpt-alice-abcde --status Running --page-size 15 --json --no-interactive
 crater job events jpt-alice-abcde --json --no-interactive
 ```
+
+Diagnose why one of the signed-in user's jobs is waiting. Start with the personal queue and take the exact `jobName` from its row. If the job is absent from the snapshot but its platform name is known, check its current details.
+
+```bash
+crater job queue --mine --json --no-interactive
+crater job get vcjob-alice-train --json --no-interactive
+crater job events vcjob-alice-train --json --no-interactive
+```
+
+Read the job's requested `resources`, `status` and `podGroupPhase` together with the returned event reasons, messages and timestamps. If placement needs more context, use `crater node ls --json --no-interactive` or `crater node get gpu-node-01 --json --no-interactive` with a relevant node name. Node readings show visible capacity and usage. Base the explanation on job and event evidence, and report what remains unknown.
 
 View recent logs for a single-pod job:
 
@@ -102,7 +142,7 @@ crater job delete jpt-alice-abcde --yes --json --no-interactive
 
 ## Notes
 
-`crater job create tensorflow|pytorch` intentionally uses `--file` because the backend accepts a nested `tasks[]` request. The CLI rejects unknown JSON fields. Keep the JSON aligned with the backend DTO fields: `name`, `tasks`, `resource`, `image.imageLink`, `volumeMounts`, `envs`, `selectors`, `alertEnabled`, `template`, and optional scheduling fields. Distributed TensorFlow and PyTorch jobs do not support backfill scheduling.
+`crater job create tensorflow|pytorch` intentionally uses `--file` because the backend accepts a nested `tasks[]` request. The CLI rejects unknown JSON fields. Keep the JSON aligned with the backend DTO fields: `name`, `tasks`, `resource`, `image.imageLink`, `volumeMounts`, `envs`, `selectors`, `alertEnabled`, and `template`.
 
 Pagination and job filter validation are aggregated. If a JSON `usage_error` contains `context.issues`, fix all listed fields before retrying.
 

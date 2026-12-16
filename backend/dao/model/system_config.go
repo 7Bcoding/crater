@@ -10,12 +10,15 @@ type SystemConfig struct {
 
 const (
 	// LLM 相关配置键
-	ConfigKeyLLMBaseURL   = "LLM_API_BASE_URL" // 例如: https://api.openai.com/v1
-	ConfigKeyLLMAPIKey    = "LLM_API_KEY"      // #nosec G101
-	ConfigKeyLLMModelName = "LLM_MODEL_NAME"
+	ConfigKeyLLMBaseURL           = "LLM_API_BASE_URL" // 例如: https://api.openai.com/v1
+	ConfigKeyLLMAPIKey            = "LLM_API_KEY"      // #nosec G101
+	ConfigKeyLLMModelName         = "LLM_MODEL_NAME"
+	ConfigKeyAgentExecutionPolicy = "AGENT_EXECUTION_POLICY"
 
 	// 功能开关配置键
 	ConfigKeyEnableGpuAnalysis = "ENABLE_GPU_ANALYSIS" // 值: "true" or "false"
+	// ConfigKeyUserApprovalRequired 控制新用户是否需要管理员审核，值为 "true" 或 "false"，默认 "false"。
+	ConfigKeyUserApprovalRequired = "USER_APPROVAL_REQUIRED"
 
 	// Billing 功能与调度配置键
 	ConfigKeyEnableBillingFeature                     = "ENABLE_BILLING_FEATURE"
@@ -40,6 +43,12 @@ const (
 	ConfigKeyModelDownloadBandwidth = "POD_BANDWIDTH_MODEL_DOWNLOAD"
 	ConfigKeyJobIngressBandwidth    = "POD_BANDWIDTH_JOB_INGRESS"
 	ConfigKeyJobEgressBandwidth     = "POD_BANDWIDTH_JOB_EGRESS"
+
+	// Scheduler extender configuration keys: the master switch for crater's share of volcano's
+	// scheduling decisions, plus the two inputs it judges with.
+	ConfigKeySchedulerExtenderEnabled   = "SCHEDULER_EXTENDER_ENABLED"
+	ConfigKeyQueueQuotaEnabled          = "QUEUE_QUOTA_ENABLED"
+	ConfigKeyJobWaitingToleranceSeconds = "JOB_WAITING_TOLERANCE_SECONDS"
 )
 
 // DefaultConfigKeys 定义了系统启动时必须存在的键
@@ -48,6 +57,7 @@ var DefaultConfigKeys = []string{
 	ConfigKeyLLMAPIKey,
 	ConfigKeyLLMModelName,
 	ConfigKeyEnableGpuAnalysis,
+	ConfigKeyUserApprovalRequired,
 	ConfigKeyEnableBillingFeature,
 	ConfigKeyEnableBillingActive,
 	ConfigKeyEnableRunningSettlement,
@@ -66,4 +76,7 @@ var DefaultConfigKeys = []string{
 	ConfigKeyModelDownloadBandwidth,
 	ConfigKeyJobIngressBandwidth,
 	ConfigKeyJobEgressBandwidth,
+	ConfigKeySchedulerExtenderEnabled,
+	ConfigKeyQueueQuotaEnabled,
+	ConfigKeyJobWaitingToleranceSeconds,
 }
