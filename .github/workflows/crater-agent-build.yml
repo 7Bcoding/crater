@@ -28,7 +28,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: raids-lab/crater-agent
+  IMAGE_NAME: 7bcoding/crater-agent
 
 jobs:
   build:
